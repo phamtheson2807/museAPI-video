@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  X, Play, Pause, ArrowUp, ArrowDown, Trash2, Loader2, Clock, Plus, ListOrdered, Zap,
+  X, Play, Pause, ArrowUp, ArrowDown, Trash2, Loader2, Clock, Plus, ListOrdered,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { api, fmtAgo } from '../lib/api.js';
 import { useToast } from './ui.jsx';
 
 const STATUS = {
-  pending: { label: '待执行', cls: 'bg-gold-400/15 text-gold-400' },
-  running: { label: '执行中', cls: 'bg-brand-500/15 text-brand-300' },
-  done: { label: '已执行', cls: 'bg-emerald-500/15 text-emerald-300' },
-  paused: { label: '已暂停', cls: 'bg-[#2a3040] text-mist-300' },
-  failed: { label: '失败', cls: 'bg-rose-500/15 text-rose-300' },
+  pending: { label: 'Chờ chạy', cls: 'bg-amber-500/15 text-amber-300 border border-amber-500/25' },
+  running: { label: 'Đang chạy', cls: 'bg-indigo-500/20 text-cyan-300 border border-indigo-400/30' },
+  done: { label: 'Đã chạy', cls: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25' },
+  paused: { label: 'Tạm dừng', cls: 'bg-white/[0.07] text-mist-300 border border-white/10' },
+  failed: { label: 'Thất bại', cls: 'bg-rose-500/15 text-rose-300 border border-rose-500/25' },
 };
 
 export default function QueueDrawer({ open, onClose, prompt, duration, size }) {
@@ -27,8 +27,8 @@ export default function QueueDrawer({ open, onClose, prompt, duration, size }) {
     setLoading(true);
     try {
       const out = await api.queue();
-      setItems(out.items);
-      setStats(out.stats);
+      setItems(out.items || []);
+      setStats(out.stats || {});
     } catch (e) {
       toast(e.message, 'error');
     } finally {
@@ -44,11 +44,11 @@ export default function QueueDrawer({ open, onClose, prompt, duration, size }) {
   }, [open, load]);
 
   const add = async () => {
-    if (!prompt?.trim()) return toast('请先在下方输入框写好提示词', 'error');
+    if (!prompt?.trim()) return toast('Vui lòng nhập mô tả ở khung Tạo Video trước', 'error');
     setBusy(true);
     try {
       await api.addQueue({ prompt: prompt.trim(), duration, size, intervalMin, maxRuns });
-      toast('已加入队列', 'ok');
+      toast('Đã đưa lịch chạy tự động vào hàng đợi', 'ok');
       await load();
     } catch (e) {
       toast(e.message, 'error');
@@ -71,125 +71,122 @@ export default function QueueDrawer({ open, onClose, prompt, duration, size }) {
 
   return (
     <>
-      <div className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[2px]" onClick={onClose} />
-      <aside className="fixed right-0 top-0 z-50 flex h-full w-full max-w-[420px] flex-col border-l border-[#1e2432] bg-ink-900/95 backdrop-blur-xl fade-in">
-        <div className="flex items-center justify-between border-b border-[#1e2432] px-4 py-3.5">
-          <h2 className="flex items-center gap-2 text-[14px] font-semibold text-white">
-            <ListOrdered size={15} className="text-brand-400" /> 自动执行任务
+      <div className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[2px]" onClick={onClose} />
+      <aside className="fixed right-0 top-0 z-50 flex h-full w-full max-w-[430px] flex-col border-l border-white/[0.08] bg-[#0b0d16]/95 backdrop-blur-2xl fade-in">
+        <div className="flex items-center justify-between border-b border-white/[0.07] px-5 py-4">
+          <h2 className="flex items-center gap-2 text-[14.5px] font-semibold text-white">
+            <ListOrdered size={16} className="text-cyan-400" /> Hàng đợi lập lịch tự động
           </h2>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-mist-400 hover:bg-ink-700 hover:text-white">
+          <button onClick={onClose} className="rounded-lg p-1.5 text-mist-400 hover:bg-white/10 hover:text-white">
             <X size={15} />
           </button>
         </div>
 
-        {/* 添加 */}
-        <div className="border-b border-[#1e2432] p-4">
-          <div className="mb-2 rounded-lg border border-[#1e2432] bg-ink-850 px-3 py-2">
-            <p className="line-clamp-2 text-[12px] leading-relaxed text-mist-300">
-              {prompt?.trim() || '（下方输入框里还没有提示词）'}
+        {/* Add Task */}
+        <div className="border-b border-white/[0.07] p-4">
+          <div className="mb-3 rounded-xl border border-white/[0.07] bg-[#090a11] px-3.5 py-2.5">
+            <p className="mb-1 font-mono text-[10px] uppercase tracking-wider text-mist-400">Prompt hiện tại</p>
+            <p className="line-clamp-2 text-[12.5px] leading-relaxed text-mist-200">
+              {prompt?.trim() || '(Chưa nhập prompt ở khung Tạo Video)'}
             </p>
           </div>
 
           <div className="flex items-end gap-2">
             <div className="flex-1">
-              <label className="mb-1 block text-[10.5px] text-mist-400">默认间隔（分钟）</label>
+              <label className="mb-1 block text-[11px] text-mist-400">Giãn cách (phút)</label>
               <input
                 type="number"
                 min={1}
                 max={1440}
                 value={intervalMin}
                 onChange={(e) => setIntervalMin(Number(e.target.value) || 1)}
-                className="h-9 w-full rounded-lg border border-[#1e2432] bg-ink-850 px-2.5 font-mono text-[12px] text-mist-100 outline-none focus:border-brand-500/50"
+                className="h-9 w-full rounded-xl border border-white/[0.08] bg-[#090a11] px-3 font-mono text-[12.5px] text-mist-100 outline-none focus:border-indigo-400/60"
               />
             </div>
             <div className="flex-1">
-              <label className="mb-1 block text-[10.5px] text-mist-400">执行次数</label>
+              <label className="mb-1 block text-[11px] text-mist-400">Số lần lặp</label>
               <input
                 type="number"
                 min={1}
                 max={50}
                 value={maxRuns}
                 onChange={(e) => setMaxRuns(Number(e.target.value) || 1)}
-                className="h-9 w-full rounded-lg border border-[#1e2432] bg-ink-850 px-2.5 font-mono text-[12px] text-mist-100 outline-none focus:border-brand-500/50"
+                className="h-9 w-full rounded-xl border border-white/[0.08] bg-[#090a11] px-3 font-mono text-[12.5px] text-mist-100 outline-none focus:border-indigo-400/60"
               />
             </div>
             <button
               onClick={add}
               disabled={busy}
-              className="flex h-9 items-center gap-1 rounded-lg brand-gradient px-3 text-[12px] font-medium text-white disabled:opacity-50"
+              className="cinema-btn flex h-9 items-center gap-1.5 rounded-xl px-4 text-[12.5px] font-semibold"
             >
-              {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />} 加入
+              {busy ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} Thêm
             </button>
           </div>
 
-          <p className="mt-2 font-mono text-[10px] text-mist-400">
-            单次 {10 + 2 * (duration || 5)} 积分 · 共 {maxRuns} 次 · 约 {(10 + 2 * (duration || 5)) * maxRuns} 积分
+          <p className="mt-2.5 font-mono text-[10.5px] text-mist-400">
+            Cấu hình: {duration}s · {size} · Lặp {maxRuns} lần
           </p>
         </div>
 
-        {/* 统计 */}
-        <div className="flex items-center justify-between border-b border-[#1e2432] px-4 py-2">
-          <div className="flex gap-3 text-[10.5px] text-mist-400">
-            <span>待执行 <b className="font-mono text-gold-400">{stats.pending || 0}</b></span>
-            <span>执行中 <b className="font-mono text-brand-300">{stats.running || 0}</b></span>
-            <span>已执行 <b className="font-mono text-emerald-300">{stats.done || 0}</b></span>
-            <span>暂停 <b className="font-mono text-mist-300">{stats.paused || 0}</b></span>
+        {/* Stats */}
+        <div className="flex items-center justify-between border-b border-white/[0.07] bg-white/[0.015] px-4 py-2.5">
+          <div className="flex gap-3 text-[11px] text-mist-400">
+            <span>Chờ <b className="font-mono text-amber-300">{stats.pending || 0}</b></span>
+            <span>Chạy <b className="font-mono text-cyan-300">{stats.running || 0}</b></span>
+            <span>Xong <b className="font-mono text-emerald-300">{stats.done || 0}</b></span>
+            <span>Dừng <b className="font-mono text-mist-200">{stats.paused || 0}</b></span>
           </div>
-          <button onClick={load} className="text-[10.5px] text-mist-400 hover:text-white">
-            {loading ? '刷新中…' : '刷新'}
+          <button onClick={load} className="text-[11px] text-cyan-400 hover:text-cyan-300">
+            {loading ? 'Đang tải…' : 'Làm mới'}
           </button>
         </div>
 
-        {/* 列表 */}
+        {/* Items */}
         <div className="min-h-0 flex-1 overflow-y-auto">
           {items.length === 0 ? (
             <div className="grid place-items-center py-20 text-center">
-              <Clock size={26} className="text-mist-400/50" />
-              <p className="mt-2 text-[12px] text-mist-400">还没有队列任务</p>
-              <p className="mt-0.5 text-[11px] text-ink-500">写好评语后点上面的「加入」</p>
+              <Clock size={28} className="text-mist-400/50" />
+              <p className="mt-2.5 text-[13px] font-medium text-mist-300">Hàng đợi đang trống</p>
+              <p className="mt-1 text-[11.5px] text-mist-400">Nhập prompt ở khung tạo rồi bấm «Thêm»</p>
             </div>
           ) : (
-            <div className="divide-y divide-[#151a25]">
+            <div className="divide-y divide-white/[0.06]">
               {items.map((q, i) => {
                 const st = STATUS[q.status] || STATUS.pending;
                 return (
-                  <div key={q.id} className="px-4 py-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[10px] text-ink-500">{String(i + 1).padStart(2, '0')}</span>
-                          <span className={clsx('rounded px-1.5 py-0.5 text-[10px]', st.cls)}>{st.label}</span>
-                          <span className="font-mono text-[10px] text-mist-400">
-                            {q.runs}/{q.maxRuns} 次
-                          </span>
-                        </div>
-                        <p className="mt-1 line-clamp-2 text-[12px] leading-snug text-mist-200">{q.prompt}</p>
-                        <p className="mt-1 font-mono text-[9.5px] text-ink-500">
-                          {q.nextRunAt && q.status === 'pending'
-                            ? `下次 ${new Date(q.nextRunAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`
-                            : q.lastRunAt
-                              ? `上次 ${fmtAgo(q.lastRunAt)}`
-                              : '尚未执行'}
-                          {' · '}间隔 {q.intervalMin} 分钟
-                        </p>
-                        {q.note && <p className="mt-0.5 truncate text-[9.5px] text-mist-400">{q.note}</p>}
-                      </div>
+                  <div key={q.id} className="px-4 py-3.5 transition hover:bg-white/[0.02]">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[10.5px] text-mist-400">{String(i + 1).padStart(2, '0')}</span>
+                      <span className={clsx('rounded-full px-2 py-0.5 text-[10px] font-medium', st.cls)}>{st.label}</span>
+                      <span className="ml-auto font-mono text-[10.5px] text-mist-400">
+                        {q.runs}/{q.maxRuns} lần
+                      </span>
                     </div>
+                    <p className="mt-1.5 line-clamp-2 text-[12.5px] leading-snug text-mist-100">{q.prompt}</p>
+                    <p className="mt-1 font-mono text-[10px] text-mist-400">
+                      {q.nextRunAt && q.status === 'pending'
+                        ? `Chạy lúc ${new Date(q.nextRunAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`
+                        : q.lastRunAt
+                          ? `Chạy lần trước ${fmtAgo(q.lastRunAt)}`
+                          : 'Chưa chạy'}
+                      {' · '}Mỗi {q.intervalMin} phút
+                    </p>
+                    {q.note && <p className="mt-1 truncate text-[10.5px] text-mist-400">{q.note}</p>}
 
-                    <div className="mt-2 flex items-center gap-1">
+                    <div className="mt-2.5 flex items-center gap-1">
                       {q.status === 'paused' ? (
-                        <IconAction icon={Play} title="恢复" onClick={() => act(() => api.patchQueue(q.id, { status: 'pending' }), '已恢复')} />
+                        <IconAction icon={Play} title="Tiếp tục" onClick={() => act(() => api.patchQueue(q.id, { status: 'pending' }), 'Đã tiếp tục')} />
                       ) : (
-                        <IconAction icon={Pause} title="暂停" onClick={() => act(() => api.patchQueue(q.id, { status: 'paused' }), '已暂停')} />
+                        <IconAction icon={Pause} title="Tạm dừng" onClick={() => act(() => api.patchQueue(q.id, { status: 'paused' }), 'Đã tạm dừng')} />
                       )}
-                      <IconAction icon={ArrowUp} title="上移" onClick={() => act(() => api.moveQueue(q.id, 'up'))} />
-                      <IconAction icon={ArrowDown} title="下移" onClick={() => act(() => api.moveQueue(q.id, 'down'))} />
+                      <IconAction icon={ArrowUp} title="Đưa lên" onClick={() => act(() => api.moveQueue(q.id, 'up'))} />
+                      <IconAction icon={ArrowDown} title="Đưa xuống" onClick={() => act(() => api.moveQueue(q.id, 'down'))} />
                       <button
                         onClick={() => { api.deleteQueue(q.id).then(load).catch((e) => toast(e.message, 'error')); }}
-                        className="ml-auto grid h-7 w-7 place-items-center rounded-md text-mist-400 transition hover:bg-ink-700 hover:text-rose-400"
-                        title="删除"
+                        className="ml-auto grid h-7 w-7 place-items-center rounded-lg text-mist-400 transition hover:bg-rose-500/15 hover:text-rose-400"
+                        title="Xóa"
                       >
-                        <Trash2 size={12} />
+                        <Trash2 size={13} />
                       </button>
                     </div>
                   </div>
@@ -199,22 +196,22 @@ export default function QueueDrawer({ open, onClose, prompt, duration, size }) {
           )}
         </div>
 
-        {/* 底部操作 */}
-        <div className="flex gap-2 border-t border-[#1e2432] p-3">
+        {/* Footer */}
+        <div className="flex gap-2 border-t border-white/[0.07] p-3.5">
           <button
-            onClick={() => act(() => api.clearQueueDone(), '已清理已完成')}
-            className="flex-1 rounded-lg border border-[#232a38] py-2 text-[11.5px] text-mist-300 transition hover:border-[#2c3448] hover:text-white"
+            onClick={() => act(() => api.clearQueueDone(), 'Đã dọn các mục hoàn tất')}
+            className="flex-1 rounded-xl border border-white/10 py-2 text-[12px] text-mist-300 transition hover:border-white/25 hover:text-white"
           >
-            清理已完成
+            Dọn mục đã xong
           </button>
           <button
             onClick={() => {
-              if (!confirm('清空全部队列任务？')) return;
-              act(() => api.clearQueueAll(), '已清空所有任务');
+              if (!confirm('Xóa toàn bộ hàng đợi?')) return;
+              act(() => api.clearQueueAll(), 'Đã xóa toàn bộ hàng đợi');
             }}
-            className="flex-1 rounded-lg border border-rose-500/30 py-2 text-[11.5px] text-rose-300 transition hover:bg-rose-500/10"
+            className="flex-1 rounded-xl border border-rose-500/30 py-2 text-[12px] text-rose-300 transition hover:bg-rose-500/15"
           >
-            清空全部
+            Xóa tất cả
           </button>
         </div>
       </aside>
@@ -227,7 +224,7 @@ function IconAction({ icon: Icon, title, onClick }) {
     <button
       onClick={onClick}
       title={title}
-      className="grid h-7 w-7 place-items-center rounded-md text-mist-400 transition hover:bg-ink-700 hover:text-white"
+      className="grid h-7 w-7 place-items-center rounded-lg border border-white/[0.06] bg-white/[0.02] text-mist-300 transition hover:border-white/20 hover:text-white"
     >
       <Icon size={12} />
     </button>

@@ -28,3 +28,9 @@ Museroll/
 
 # 交接文档（含本机运营信息，不入公开仓库）
 HANDOVER.md
+
+# 本机密码 / VPN 运行时（mihomo.exe 由 start-muse-us-vpn.ps1 自动下载）
+ADMIN-PASSWORD.txt
+mihomo/
+muse-us-vpn.log
+open-tool.log

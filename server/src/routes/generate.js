@@ -61,21 +61,19 @@ function normalizeRefs(list) {
   for (const item of list) {
     if (!item) continue;
 
-    let url = null;
-    let mime = null;
+    const rawUrl = typeof item === 'string' ? item : item.url;
+    if (!rawUrl) continue;
 
-    if (typeof item === 'string') {
-      if (item.startsWith('/uploads/')) {
-        const d = toDataUrl(item);
-        if (d) { url = d.url; mime = d.mime; }
-      } else if (/^(https?:|data:)/i.test(item)) {
-        url = item;
-        const m = /^data:([^;]+)/i.exec(item);
-        if (m) mime = m[1];
-      }
-    } else if (item.url) {
-      url = item.url;
-      mime = item.mime || (/^data:([^;]+)/i.exec(item.url)?.[1] ?? null);
+    let url = null;
+    let mime = typeof item === 'object' ? (item.mime || null) : null;
+
+    if (String(rawUrl).startsWith('/uploads/')) {
+      const d = toDataUrl(rawUrl);
+      if (d) { url = d.url; mime = mime || d.mime; }
+    } else if (/^(https?:|data:)/i.test(String(rawUrl))) {
+      url = rawUrl;
+      const m = /^data:([^;]+)/i.exec(rawUrl);
+      if (m) mime = mime || m[1];
     }
 
     if (!url) continue;

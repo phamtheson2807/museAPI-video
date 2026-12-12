@@ -19,7 +19,7 @@ async function request(path, { method = 'GET', body, form } = {}) {
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
   if (!res.ok) {
-    const msg = data?.error || data?.detail || `请求失败 (${res.status})`;
+    const msg = data?.error || data?.detail || `Yêu cầu thất bại (${res.status})`;
     const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
     err.status = res.status;
     err.data = data;
@@ -29,6 +29,7 @@ async function request(path, { method = 'GET', body, form } = {}) {
 }
 
 export const api = {
+  autoLogin: () => request('/api/auth/auto', { method: 'POST' }),
   register: (b) => request('/api/auth/register', { method: 'POST', body: b }),
   login: (b) => request('/api/auth/login', { method: 'POST', body: b }),
   invite: () => request('/api/auth/invite'),
@@ -45,6 +46,15 @@ export const api = {
   bindStatus: (code) => request(`/api/accounts/bind/${code}`),
   testAccount: (id) => request(`/api/accounts/${id}/test`, { method: 'POST' }),
   keepaliveAccount: (id) => request(`/api/accounts/${id}/keepalive`, { method: 'POST' }),
+  resetMuse: () => request('/api/accounts/reset-muse', { method: 'POST' }),
+  browserSessions: () => request('/api/accounts/browser-sessions'),
+  openAccountBrowser: (id, requireProxy = true) => request(`/api/accounts/${id}/open-browser`, { method: 'POST', body: { requireProxy } }),
+  openLoginBrowser: (b) => request('/api/accounts/open-login-browser', { method: 'POST', body: b }),
+  captureBrowserSession: (sid, label) => request(`/api/accounts/browser-sessions/${sid}/capture`, { method: 'POST', body: label ? { label } : {} }),
+  pullBrowserSessionVideos: (sid) => request(`/api/accounts/browser-sessions/${sid}/pull-videos`, { method: 'POST' }),
+  closeBrowserSession: (sid) => request(`/api/accounts/browser-sessions/${sid}/close`, { method: 'POST' }),
+  setAccountProxy: (id, proxy) => request(`/api/accounts/${id}/proxy`, { method: 'PATCH', body: { proxy } }),
+  testAccountProxy: (id, proxy) => request(`/api/accounts/${id}/proxy/test`, { method: 'POST', body: proxy !== undefined ? { proxy } : undefined }),
   deleteAccount: (id) => request(`/api/accounts/${id}`, { method: 'DELETE' }),
 
   chromeStatus: (port) => request(`/api/chrome/status${port ? `?port=${port}` : ''}`),
@@ -125,10 +135,10 @@ export const fmtTime = (ts) => {
 export const fmtAgo = (ts) => {
   if (!ts) return '—';
   const s = Math.floor((Date.now() - ts) / 1000);
-  if (s < 60) return '刚刚';
-  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
-  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
-  return `${Math.floor(s / 86400)} 天前`;
+  if (s < 60) return 'Vừa xong';
+  if (s < 3600) return `${Math.floor(s / 60)} phút trước`;
+  if (s < 86400) return `${Math.floor(s / 3600)} giờ trước`;
+  return `${Math.floor(s / 86400)} ngày trước`;
 };
 
 export const fmtBytes = (n) => {

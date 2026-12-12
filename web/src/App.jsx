@@ -2,7 +2,6 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from './store/auth.jsx';
 import { ToastProvider, Spinner } from './components/ui.jsx';
 import Layout from './components/Layout.jsx';
-import Login from './pages/Login.jsx';
 import Create from './pages/Create.jsx';
 import Canvas from './pages/Canvas.jsx';
 import Accounts from './pages/Accounts.jsx';
@@ -13,9 +12,23 @@ function Boot() {
 }
 
 function Guard({ children }) {
-  const { user, loading } = useAuth();
+  const { user, loading, authError, refresh } = useAuth();
   if (loading) return <Boot />;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) {
+    return (
+      <div className="grid h-full place-items-center bg-ink-900 px-4 text-center">
+        <div className="space-y-3">
+          <p className="text-sm text-mist-200">{authError || 'Chưa kết nối được với máy chủ cục bộ'}</p>
+          <button
+            onClick={() => refresh()}
+            className="mint-btn rounded-xl px-4 py-2 text-sm font-semibold"
+          >
+            Thử lại
+          </button>
+        </div>
+      </div>
+    );
+  }
   return children;
 }
 
@@ -32,7 +45,7 @@ export default function App() {
       <Routes>
         <Route
           path="/login"
-          element={loading ? <Boot /> : user ? <Navigate to="/create" replace /> : <Login />}
+          element={<Navigate to="/create" replace />}
         />
         <Route
           path="/bind/:code"
@@ -55,7 +68,7 @@ export default function App() {
           <Route path="/accounts" element={<Accounts />} />
         </Route>
 
-        <Route path="*" element={<Navigate to={user ? '/create' : '/login'} replace />} />
+        <Route path="*" element={<Navigate to="/create" replace />} />
       </Routes>
     </ToastProvider>
   );

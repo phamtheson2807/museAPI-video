@@ -1,0 +1,40 @@
+mixed-port: 7891
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: info
+ipv6: false
+external-controller: 127.0.0.1:9091
+
+proxy-providers:
+  free-ember:
+    type: http
+    url: "https://github.com/ember-01/Clash-Aggregator/raw/main/clash.yaml"
+    path: ./free-ember.yaml
+    interval: 3600
+    health-check:
+      enable: true
+      url: http://www.gstatic.com/generate_204
+      interval: 600
+  free-nomorewalls:
+    type: http
+    url: "https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/snippets/nodes.meta.yml"
+    path: ./free-nomorewalls.yaml
+    interval: 3600
+    health-check:
+      enable: true
+      url: http://www.gstatic.com/generate_204
+      interval: 600
+
+proxy-groups:
+  # NOTE: type select (NOT url-test). url-test picks by latency, and from Vietnam
+  # the fastest "US" nodes are actually Cloudflare nodes exiting in Hong Kong.
+  # The launcher (start-muse-us-vpn.ps1) scans the members and selects one
+  # whose real egress IP is in the US, verified via ip-api.com.
+  - name: US
+    type: select
+    use: [free-ember, free-nomorewalls]
+    filter: "(?i)🇺🇸|US-|America|United States"
+
+rules:
+  - MATCH,US

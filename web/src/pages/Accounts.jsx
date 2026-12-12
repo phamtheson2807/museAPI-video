@@ -2,18 +2,19 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Plus, Trash2, RefreshCw, ShieldCheck, KeyRound, ClipboardPaste, ExternalLink, ChevronDown, Info,
   Link2, Copy, CheckCircle2, Loader2, HelpCircle, Search, Activity, Download, Clipboard, Lock, Chrome,
+  Globe, RotateCcw, MonitorPlay, UserPlus, X,
 } from 'lucide-react';
 import { clsx } from 'clsx';
-import { api, fmtAgo } from '../lib/api.js';
+import { api } from '../lib/api.js';
 import { useAuth } from '../store/auth.jsx';
 import { Badge, Button, Drawer, Empty, Field, Input, Modal, Textarea, useToast } from '../components/ui.jsx';
 import ChromeImportModal from '../components/ChromeImportModal.jsx';
 
 const STATUS = {
-  ok: { tone: 'ok', label: '可用' },
-  error: { tone: 'error', label: '异常' },
-  unknown: { tone: 'warn', label: '待检测' },
-  missing: { tone: 'error', label: '上游已删' },
+  ok: { tone: 'ok', label: 'Khả dụng' },
+  error: { tone: 'error', label: 'Bị lỗi' },
+  unknown: { tone: 'warn', label: 'Chờ kiểm tra' },
+  missing: { tone: 'error', label: 'Đã xóa ở nguồn' },
 };
 
 export default function Accounts() {
@@ -21,21 +22,37 @@ export default function Accounts() {
   const { user } = useAuth();
   const [list, setList] = useState([]);
   const [summary, setSummary] = useState(null);
+  const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
   const [bindOpen, setBindOpen] = useState(false);
   const [chromeOpen, setChromeOpen] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [proxyAcc, setProxyAcc] = useState(null);
   const [busyId, setBusyId] = useState(null);
+  const [sessionBusyId, setSessionBusyId] = useState(null);
+  const [resetting, setResetting] = useState(false);
   const [guide, setGuide] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all');
   const [q, setQ] = useState('');
 
+  const loadSessions = useCallback(async () => {
+    try {
+      const out = await api.browserSessions();
+      setSessions(out.sessions || []);
+    } catch { /* ignore */ }
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const out = await api.accounts();
+      const [out, sess] = await Promise.all([
+        api.accounts(),
+        api.browserSessions().catch(() => ({ sessions: [] })),
+      ]);
       setList(out.accounts);
       setSummary(out.summary || null);
+      setSessions(sess.sessions || []);
     } catch (e) {
       toast(e.message, 'error');
     } finally {
@@ -45,12 +62,18 @@ export default function Accounts() {
 
   useEffect(() => { load(); }, [load]);
 
+  useEffect(() => {
+    if (sessions.length === 0) return undefined;
+    const t = setInterval(loadSessions, 5000);
+    return () => clearInterval(t);
+  }, [sessions.length, loadSessions]);
+
   const refreshQuota = async (acc) => {
     setBusyId(acc.id);
     try {
       await api.refreshQuota(acc.upstreamId);
       await load();
-      toast('额度已刷新', 'ok');
+      toast('Đã làm mới hạn mức', 'ok');
     } catch (e) {
       toast(e.message, 'error');
     } finally {
@@ -71,13 +94,18 @@ export default function Accounts() {
     }
   };
 
-  const remove = async (acc) => {
-    if (!confirm(`删除账号「${acc.label}」？`)) return;
+  const openMuseForAccount = async (acc) => {
     setBusyId(acc.id);
     try {
-      await api.deleteAccount(acc.id);
-      setList((l) => l.filter((a) => a.id !== acc.id));
-      toast('已删除', 'ok');
+      const out = await api.openAccountBrowser(acc.id, true);
+      const s = out.session;
+      toast(
+        out.already_open
+          ? `Cửa sổ Muse của "${acc.label}" đang mở (${s?.country_code || ''} ${s?.exit_ip || ''})`
+          : `Đã mở cửa sổ Muse riêng cho "${acc.label}" qua IP ${s?.exit_ip || ''} (${s?.country_code || 'Proxy'})`,
+        'ok'
+      );
+      await loadSessions();
     } catch (e) {
       toast(e.message, 'error');
     } finally {
@@ -85,13 +113,79 @@ export default function Accounts() {
     }
   };
 
-  const quotaText = (q) => {
-    if (!q) return '—';
-    if (q.weeklyLeftPct != null) return `剩 ${q.weeklyLeftPct}%`;
-    if (typeof q === 'string') return q;
-    return '—';
+  const captureSession = async (sess) => {
+    setSessionBusyId(sess.id);
+    try {
+      const out = await api.captureBrowserSession(sess.id);
+      toast(
+        out.created
+          ? `Đã lưu tài khoản mới "${out.account?.label}" kèm sẵn Proxy!`
+          : `Đã cập nhật Cookie mới cho "${out.account?.label}"`,
+        'ok'
+      );
+      await load();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setSessionBusyId(null);
+    }
   };
-  void quotaText;
+
+  const closeSession = async (sess) => {
+    setSessionBusyId(sess.id);
+    try {
+      await api.closeBrowserSession(sess.id);
+      toast('Đã đóng cửa sổ Muse', 'ok');
+      await loadSessions();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setSessionBusyId(null);
+    }
+  };
+
+  const pullVideosFromSession = async (sess) => {
+    setSessionBusyId(sess.id);
+    try {
+      const out = await api.pullBrowserSessionVideos(sess.id);
+      if (out?.count > 0) {
+        toast(`Đã kéo ${out.count} video từ cửa sổ này về mục Tác phẩm!`, 'ok');
+      } else {
+        toast('Không tìm thấy video nào trong tab Muse đang mở (hãy mở luồng chat có video)', 'error');
+      }
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setSessionBusyId(null);
+    }
+  };
+
+  const resetMuse = async () => {
+    setResetting(true);
+    try {
+      await api.resetMuse();
+      await load();
+      toast('Đã reset trình duyệt Muse (xóa phiên cũ, nhận proxy & vùng mới)', 'ok');
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  const remove = async (acc) => {
+    if (!confirm(`Xóa tài khoản "${acc.label}"?`)) return;
+    setBusyId(acc.id);
+    try {
+      await api.deleteAccount(acc.id);
+      setList((l) => l.filter((a) => a.id !== acc.id));
+      toast('Đã xóa', 'ok');
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const shown = list.filter((a) => {
     if (statusFilter !== 'all' && (a.status || 'unknown') !== statusFilter) return false;
@@ -99,132 +193,212 @@ export default function Accounts() {
     return true;
   });
 
+  const proxiedCount = list.filter((a) => a.proxy?.server).length;
+
   return (
-    <div className="mx-auto max-w-[1180px] px-6 py-7 lg:px-9">
-      {/* 顶部 */}
-      <div className="mb-7 flex flex-wrap items-start justify-between gap-4">
+    <div className="mx-auto max-w-[1260px] px-5 py-6 lg:px-8">
+      {/* Header */}
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-tight text-white">
-            muse 导入
-            <HelpCircle size={17} className="cursor-pointer text-mist-400 hover:text-mist-200" onClick={() => setGuide((v) => !v)} />
+          <h1 className="flex items-center gap-2.5 text-[24px] font-bold tracking-tight text-white">
+            Kho Tài Khoản & Proxy Muse
+            <HelpCircle size={17} className="cursor-pointer text-mist-400 hover:text-brand-300" onClick={() => setGuide((v) => !v)} />
           </h1>
-          <p className="mt-1.5 text-[13px] text-mist-400">
-            通过 Cookie 绑定 Muse 账号，轻松导入和管理你的 Muse 账户资产。
-            {user?.role === 'admin' ? '管理员导入的账号公共可用。' : '你导入的账号仅自己可见。'}
+          <p className="mt-1 text-[13px] text-mist-400">
+            Mỗi tài khoản chạy qua một Proxy riêng và mở được trong cửa sổ trình duyệt cô lập (tuyệt đối không lộ IP máy).
           </p>
         </div>
-        <div className="flex flex-wrap gap-2.5">
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => setLoginOpen(true)} className="h-10 px-4">
+            <UserPlus size={15} /> Mở Muse (Đăng nhập TK mới qua Proxy)
+          </Button>
           {user?.role === 'admin' && (
-            <Button onClick={() => setChromeOpen(true)} className="h-11 px-5">
-              <Chrome size={16} /> 自动导入
+            <Button variant="outline" onClick={() => setChromeOpen(true)} className="h-10 px-3.5">
+              <Chrome size={15} /> Nhập tự động
             </Button>
           )}
-          <Button variant={user?.role === 'admin' ? 'outline' : 'primary'} onClick={() => setBindOpen(true)} className="h-11 px-5">
-            <Link2 size={15} /> 一键绑定
+          <Button variant="outline" onClick={() => setBindOpen(true)} className="h-10 px-3.5">
+            <Link2 size={14} /> Liên kết nhanh
           </Button>
-          <Button variant="outline" onClick={() => setOpen(true)} className="h-11 px-5">
-            <Clipboard size={15} /> 粘贴 Cookie
+          <Button variant="outline" onClick={() => setOpen(true)} className="h-10 px-3.5">
+            <Clipboard size={14} /> Dán Cookie
+          </Button>
+          <Button
+            variant="soft"
+            loading={resetting}
+            onClick={resetMuse}
+            className="h-10 px-3.5"
+            title="Đóng trình duyệt ngầm của Muse và khởi tạo lại để nhận vùng Proxy mới"
+          >
+            {!resetting && <RotateCcw size={14} />} Reset Muse
           </Button>
         </div>
       </div>
 
-      {/* 使用说明（点标题旁 ? 展开） */}
-      {guide && (
-        <div className="panel mb-5 space-y-2.5 px-5 py-4 text-[12.5px] leading-relaxed text-mist-400 fade-in">
-          <p className="flex items-center gap-2 text-[13px] font-medium text-mist-200">
-            <Info size={14} className="text-brand-400" /> 三种导入方式，按省事程度排
-          </p>
-          {user?.role === 'admin' && (
-            <p>
-              <b className="text-brand-300">方式一（最省事）</b>：点
-              <b className="text-brand-300">「自动导入」</b> —— 平台直接读取本机 Chrome 里已登录的 muse.ai 会话，
-              不用装扩展、不用开 F12。代价是要以调试模式重启一次 Chrome（标签页会自动恢复）。
-            </p>
-          )}
-          <p>
-            <b className="text-mist-200">方式{user?.role === 'admin' ? '二' : '一'}（需装一次扩展）</b>：点
-            <b className="text-mist-300">「一键绑定」</b>生成链接 → 在<span className="text-mist-200">已登录 muse.ai 的那个浏览器</span>里打开 →
-            扩展自动读取登录态并入库。扩展只需装一次，之后每次绑定两下点完。
-          </p>
-          <p>
-            <b className="text-mist-200">方式{user?.role === 'admin' ? '三' : '二'}（手动兜底）</b>：点「粘贴 Cookie」，用 Chrome 打开{' '}
-            <a className="text-brand-400 hover:underline" href="https://muse.ai/" target="_blank" rel="noreferrer">muse.ai <ExternalLink size={10} className="inline" /></a>
-            {' '}登录 → <kbd className="rounded bg-white/5 px-1.5 py-0.5 text-[11px]">F12</kbd> → Network 面板 → 任意请求的
-            <code className="mx-1 rounded bg-white/5 px-1 text-[11px]">cookie:</code> 请求头 → 复制整段。
-          </p>
-          <p className="text-ink-500">会话约 48 小时有效，过期后重新导入即可。多个账号可以重复绑定，池子自动轮转。</p>
+      {/* KPI Summary Cards */}
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <KpiCard label="Tổng tài khoản" value={list.length} sub={`${proxiedCount} TK đã gắn Proxy`} />
+        <KpiCard
+          label="Đang khả dụng"
+          value={`${summary?.usable || 0}/${summary?.total || list.length}`}
+          accent="text-brand-300"
+          sub="Tự xoay vòng khi tạo"
+        />
+        <KpiCard
+          label="Hạn mức tuần TB"
+          value={summary?.weeklyLeftPct != null ? `${summary.weeklyLeftPct}%` : '—'}
+          accent="text-sky-400"
+          sub={summary?.weeklyReset ? `Đặt lại ${summary.weeklyReset}` : 'Bấm tra cứu trên thẻ'}
+        />
+        <KpiCard
+          label="Cửa sổ Muse đang mở"
+          value={sessions.length}
+          accent={sessions.length > 0 ? 'text-brand-300' : 'text-mist-200'}
+          sub="Cô lập · ép Proxy"
+        />
+      </div>
+
+      {/* Active Isolated Browser Windows */}
+      {sessions.length > 0 && (
+        <div className="studio-card mb-6 border-brand-400/30 p-4 fade-in">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="flex items-center gap-2 text-[13.5px] font-semibold text-white">
+              <MonitorPlay size={15} className="text-brand-400" />
+              Cửa sổ Muse đang mở qua Proxy ({sessions.length})
+            </h3>
+            <button onClick={loadSessions} className="text-[11.5px] text-mist-400 hover:text-white">
+              Làm mới
+            </button>
+          </div>
+          <div className="grid gap-2.5 md:grid-cols-2">
+            {sessions.map((s) => (
+              <div
+                key={s.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-[#0a0f1c] px-3.5 py-2.5"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2 w-2 rounded-full bg-brand-400 pulse-dot" />
+                    <span className="truncate text-[13px] font-medium text-white">{s.label || s.id}</span>
+                    <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-mist-300">
+                      {s.account_id ? 'TK đã lưu' : 'TK mới'}
+                    </span>
+                  </div>
+                  <p className="mt-1 truncate font-mono text-[11px] text-brand-300">
+                    {s.proxy_server} → IP {s.exit_ip} ({s.country_code || s.country || 'Proxy'})
+                    {s.timezone ? ` · ${s.timezone}` : ''}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="soft"
+                    loading={sessionBusyId === s.id}
+                    onClick={() => pullVideosFromSession(s)}
+                  >
+                    <Download size={12} /> Lấy video về Studio
+                  </Button>
+                  <Button
+                    size="sm"
+                    loading={sessionBusyId === s.id}
+                    onClick={() => captureSession(s)}
+                  >
+                    {s.account_id ? 'Đồng bộ Cookie' : 'Lưu TK vào tool'}
+                  </Button>
+                  <button
+                    onClick={() => closeSession(s)}
+                    disabled={sessionBusyId === s.id}
+                    title="Đóng cửa sổ"
+                    className="grid h-8 w-8 place-items-center rounded-xl border border-white/10 text-mist-400 hover:border-rose-500/40 hover:text-rose-300"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
-      {/* 工具条 */}
+      {/* Guide */}
+      {guide && (
+        <div className="studio-card mb-6 space-y-2.5 px-5 py-4 text-[12.5px] leading-relaxed text-mist-300 fade-in">
+          <p className="flex items-center gap-2 text-[13.5px] font-semibold text-white">
+            <Info size={14} className="text-brand-400" /> Cách dùng nhiều tài khoản an toàn (không dính IP máy)
+          </p>
+          <p>
+            <b className="text-brand-300">1. Thêm tài khoản mới qua Proxy</b>: Bấm <b className="text-white">«Mở Muse (Đăng nhập TK mới qua Proxy)»</b> → nhập Proxy (vd <code className="rounded bg-white/5 px-1">http://127.0.0.1:7891</code>). Tool tự kiểm tra IP không phải Việt Nam rồi mở cửa sổ Chrome cô lập → đăng nhập tài khoản phụ → bấm <b className="text-brand-300">«Lưu TK vào tool»</b>.
+          </p>
+          <p>
+            <b className="text-brand-300">2. Mở lại tài khoản cũ trong tool</b>: Trên thẻ tài khoản đã gắn Proxy, bấm nút <b className="text-white">«Mở Muse»</b> để mở cửa sổ riêng cho tài khoản đó (ép toàn bộ lưu lượng & múi giờ đi qua Proxy của tài khoản, chặn WebRTC rò rỉ IP máy).
+          </p>
+          <p className="text-mist-400">
+            Mỗi tài khoản có thư mục profile riêng nên mở song song nhiều tài khoản cùng lúc không bị đá phiên của nhau.
+          </p>
+        </div>
+      )}
+
+      {/* Toolbar */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-4">
-          <h2 className="text-[17px] font-semibold text-white">
-            我的 muse 账户 <span className="font-normal text-mist-400">({list.length})</span>
+        <div className="flex items-center gap-3">
+          <h2 className="text-[16px] font-semibold text-white">
+            Danh sách tài khoản <span className="font-normal text-mist-400">({list.length})</span>
           </h2>
           <button
             onClick={load}
-            className="flex items-center gap-1.5 text-[12.5px] text-mist-300 transition hover:text-brand-300"
+            className="flex items-center gap-1.5 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-1.5 text-[12px] text-mist-300 transition hover:border-brand-400/40 hover:text-brand-300"
           >
-            <RefreshCw size={13} className={clsx(loading && 'animate-spin')} /> 刷新状态
+            <RefreshCw size={12} className={clsx(loading && 'animate-spin')} /> Làm mới
           </button>
-          {summary?.usable > 0 && (
-            <span className="hidden items-center gap-1.5 rounded-full border border-white/[0.06] bg-white/[0.02] px-3 py-1 text-[11.5px] text-mist-300 md:flex">
-              <span className="h-1.5 w-1.5 rounded-full bg-brand-400" />
-              可用 {summary.usable}/{summary.total}
-              {summary.weeklyLeftPct != null && <> · 平均剩 <b className="text-brand-300">{summary.weeklyLeftPct}%</b></>}
-              {summary.weeklyReset && <span className="text-ink-500"> · {summary.weeklyReset} 重置</span>}
-            </span>
-          )}
         </div>
         <div className="flex items-center gap-2">
           <label className="relative">
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-10 cursor-pointer appearance-none rounded-xl border border-white/[0.07] bg-[#121726] pl-3.5 pr-8 text-[12.5px] text-mist-200 outline-none focus:border-brand-400/50"
+              className="h-9 cursor-pointer appearance-none rounded-xl border border-white/[0.07] bg-[#0e1320] pl-3 pr-8 text-[12px] text-mist-200 outline-none focus:border-brand-400/50"
             >
-              <option value="all">全部状态</option>
-              <option value="ok">可用</option>
-              <option value="unknown">待检测</option>
-              <option value="error">异常</option>
-              <option value="missing">上游已删</option>
+              <option value="all">Tất cả trạng thái</option>
+              <option value="ok">Khả dụng</option>
+              <option value="unknown">Chờ kiểm tra</option>
+              <option value="error">Bị lỗi</option>
+              <option value="missing">Đã xóa ở nguồn</option>
             </select>
-            <ChevronDown size={13} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-mist-400" />
+            <ChevronDown size={13} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-mist-400" />
           </label>
           <label className="relative">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-mist-400" />
+            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-mist-400" />
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="搜索备注或 ID"
-              className="h-10 w-[200px] rounded-xl border border-white/[0.07] bg-[#121726] pl-9 pr-3 text-[12.5px] text-mist-100 outline-none placeholder:text-mist-400/70 focus:border-brand-400/50"
+              placeholder="Tìm tên hoặc ID..."
+              className="h-9 w-[190px] rounded-xl border border-white/[0.07] bg-[#0e1320] pl-8 pr-3 text-[12px] text-mist-100 outline-none placeholder:text-mist-400/70 focus:border-brand-400/50"
             />
           </label>
         </div>
       </div>
 
-      {/* 列表 */}
+      {/* Account Cards */}
       {loading && !list.length ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {Array.from({ length: 3 }).map((_, i) => <div key={i} className="shimmer h-[178px] rounded-2xl" />)}
+          {Array.from({ length: 3 }).map((_, i) => <div key={i} className="shimmer h-[210px] rounded-2xl" />)}
         </div>
       ) : list.length === 0 ? (
-        <div className="panel">
+        <div className="studio-card">
           <Empty
             icon={KeyRound}
-            title="账号池是空的"
-            desc="导入至少一个 muse.ai 账号才能开始生成"
+            title="Chưa có tài khoản Muse nào"
+            desc="Mở Muse qua Proxy để đăng nhập tài khoản mới hoặc dán Cookie có sẵn"
             action={
-              <div className="flex gap-2">
-                <Button onClick={() => setBindOpen(true)}><Link2 size={14} /> 一键绑定</Button>
-                <Button variant="outline" onClick={() => setOpen(true)}><Plus size={14} /> 粘贴 Cookie</Button>
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button onClick={() => setLoginOpen(true)}><UserPlus size={14} /> Mở Muse qua Proxy</Button>
+                <Button variant="outline" onClick={() => setOpen(true)}><Plus size={14} /> Dán Cookie</Button>
               </div>
             }
           />
         </div>
       ) : shown.length === 0 ? (
-        <p className="py-16 text-center text-[13px] text-mist-400">没有符合筛选条件的账号</p>
+        <p className="py-16 text-center text-[13px] text-mist-400">Không có tài khoản nào khớp bộ lọc</p>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {shown.map((a) => (
@@ -232,8 +406,11 @@ export default function Accounts() {
               key={a.id}
               a={a}
               busy={busyId === a.id}
-              onTest={() => act(a.id, api.testAccount, '检测完成')}
-              onKeepalive={() => act(a.id, api.keepaliveAccount, '已尝试续期')}
+              isOpen={sessions.some((s) => s.account_id === a.upstreamId)}
+              onOpenBrowser={() => openMuseForAccount(a)}
+              onTest={() => act(a.id, api.testAccount, 'Kiểm tra hoàn tất')}
+              onKeepalive={() => act(a.id, api.keepaliveAccount, 'Đã thử gia hạn phiên')}
+              onProxy={() => setProxyAcc(a)}
               onRemove={() => remove(a)}
               onQuota={() => refreshQuota(a)}
             />
@@ -241,25 +418,21 @@ export default function Accounts() {
         </div>
       )}
 
-      <p className="mt-5 text-center text-[11.5px] text-ink-500">共 {list.length} 个账户 · 多账号自动轮转</p>
+      <ImportModal open={open} onClose={() => setOpen(false)} onDone={() => { setOpen(false); load(); }} />
+      <BindDrawer open={bindOpen} onClose={() => setBindOpen(false)} onDone={load} />
+      <ChromeImportModal open={chromeOpen} onClose={() => setChromeOpen(false)} onDone={load} />
+      <ProxyModal account={proxyAcc} onClose={() => setProxyAcc(null)} onDone={() => { setProxyAcc(null); load(); }} />
+      <OpenLoginModal open={loginOpen} onClose={() => setLoginOpen(false)} onLaunched={loadSessions} />
+    </div>
+  );
+}
 
-      <ImportModal
-        open={open}
-        onClose={() => setOpen(false)}
-        onDone={() => { setOpen(false); load(); }}
-      />
-
-      <BindDrawer
-        open={bindOpen}
-        onClose={() => setBindOpen(false)}
-        onDone={load}
-      />
-
-      <ChromeImportModal
-        open={chromeOpen}
-        onClose={() => setChromeOpen(false)}
-        onDone={load}
-      />
+function KpiCard({ label, value, sub, accent = 'text-white' }) {
+  return (
+    <div className="studio-card px-4 py-3.5">
+      <p className="text-[11.5px] text-mist-400">{label}</p>
+      <p className={clsx('mt-1 font-mono text-[22px] font-bold tracking-tight', accent)}>{value}</p>
+      <p className="mt-0.5 truncate text-[11px] text-mist-400/80">{sub}</p>
     </div>
   );
 }
@@ -274,99 +447,366 @@ const AVATAR_GRADS = [
 ];
 const gradFor = (id = '') => AVATAR_GRADS[[...String(id)].reduce((s, c) => s + c.charCodeAt(0), 0) % AVATAR_GRADS.length];
 
-function AccountCard({ a, busy, onTest, onKeepalive, onRemove, onQuota }) {
+function AccountCard({ a, busy, isOpen, onOpenBrowser, onTest, onKeepalive, onProxy, onRemove, onQuota }) {
   const st = STATUS[a.status] || STATUS.unknown;
   const expiring = a.expiresAt && a.expiresAt * 1000 - Date.now() < 6 * 3600 * 1000;
   const left = a.quota?.weeklyLeftPct;
+  const isVn = a.proxyStatus?.country_code === 'VN';
 
   return (
-    <div className="card card-hover flex flex-col p-5">
+    <div className="studio-card card-hover flex flex-col p-5">
       <div className="flex items-start gap-3">
-        <span className={clsx('h-12 w-12 shrink-0 rounded-full bg-gradient-to-br shadow-inner', gradFor(a.id || a.upstreamId))} />
+        <span className={clsx('h-11 w-11 shrink-0 rounded-2xl bg-gradient-to-br shadow-inner', gradFor(a.id || a.upstreamId))} />
         <div className="min-w-0 flex-1">
           <p className="truncate text-[15px] font-semibold text-white" title={a.label}>{a.label}</p>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <Badge tone={st.tone} dot>{st.label}</Badge>
-            {a.shared && <Badge tone="brand">公共池</Badge>}
+            {a.shared && <Badge tone="brand">Dùng chung</Badge>}
+            {isOpen && <Badge tone="ok" dot>Đang mở</Badge>}
           </div>
         </div>
-        <span className="font-mono text-[10px] text-ink-500" title={a.upstreamId}>
+        <span className="font-mono text-[10px] text-mist-400" title={a.upstreamId}>
           {a.upstreamId ? `#${a.upstreamId.slice(0, 6)}` : ''}
         </span>
       </div>
 
+      {/* Quota */}
       <div className="mt-4">
-        {left != null ? (
-          <>
-            <div className="flex items-baseline justify-between">
-              <span className="text-[12.5px] text-mist-300">
-                周额度 <b className="ml-1 text-[18px] font-semibold text-brand-300">{left}%</b>
-                <span className="text-mist-400"> / 100%</span>
-              </span>
-              <button onClick={onQuota} disabled={busy} title="刷新额度" className="text-mist-400 hover:text-brand-300 disabled:opacity-40">
-                <RefreshCw size={12} />
-              </button>
-            </div>
-            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
-              <div
-                className={clsx(
-                  'h-full rounded-full transition-all',
-                  left > 40 ? 'bg-gradient-to-r from-brand-500 to-brand-400' : left > 15 ? 'bg-gold-400' : 'bg-rose-400'
-                )}
-                style={{ width: `${Math.max(2, left)}%` }}
-              />
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="flex items-baseline justify-between">
-              <span className="text-[12.5px] text-mist-300">
-                周额度 <b className="ml-1 text-[18px] font-semibold text-mist-400">—</b>
-              </span>
-              <button onClick={onQuota} disabled={busy} className="text-[12px] text-brand-400 hover:text-brand-300 disabled:opacity-50">
-                {busy ? '查询中…' : '点此查询'}
-              </button>
-            </div>
-            <div className="mt-2 h-1.5 rounded-full bg-white/[0.06]" />
-          </>
-        )}
-        <p className="mt-2.5 flex flex-wrap gap-x-3 text-[11.5px] text-mist-400">
+        <div className="flex items-baseline justify-between">
+          <span className="text-[12px] text-mist-300">
+            Hạn mức tuần <b className="ml-1 font-mono text-[17px] font-semibold text-brand-300">{left != null ? `${left}%` : '—'}</b>
+            {left != null && <span className="text-mist-400"> / 100%</span>}
+          </span>
+          <button onClick={onQuota} disabled={busy} title="Làm mới hạn mức" className="text-[11.5px] text-mist-400 hover:text-brand-300 disabled:opacity-40">
+            {left == null ? (busy ? 'Đang tra…' : 'Tra hạn mức') : <RefreshCw size={12} />}
+          </button>
+        </div>
+        <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+          <div
+            className={clsx(
+              'h-full rounded-full transition-all',
+              left == null ? 'w-0' : left > 40 ? 'bg-gradient-to-r from-brand-500 to-sky-400' : left > 15 ? 'bg-gold-400' : 'bg-rose-400'
+            )}
+            style={{ width: left != null ? `${Math.max(3, left)}%` : '0%' }}
+          />
+        </div>
+        <p className="mt-2 flex flex-wrap gap-x-3 text-[11px] text-mist-400">
           <span>
-            有效期至{' '}
+            Hạn{' '}
             <span className={clsx('font-mono', expiring ? 'text-amber-300' : 'text-mist-300')}>
-              {a.expiresAt ? new Date(a.expiresAt * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}
+              {a.expiresAt ? new Date(a.expiresAt * 1000).toLocaleString('vi-VN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}
             </span>
           </span>
-          {a.quota?.weeklyReset && <span>{a.quota.weeklyReset} 重置</span>}
-          {a.quota?.tokensLeft && <span>额外 {a.quota.tokensLeft} tokens</span>}
+          {a.quota?.weeklyReset && <span>Đặt lại {a.quota.weeklyReset}</span>}
         </p>
-        {a.note && <p className="mt-1 truncate text-[11px] text-ink-500" title={a.note}>{a.note}</p>}
       </div>
 
-      <div className="mt-4 flex items-center gap-2">
-        <Button variant="soft" size="sm" loading={busy} onClick={onTest}>
-          {!busy && <ShieldCheck size={13} />} 检测
+      {/* Proxy Box */}
+      <div
+        className={clsx(
+          'mt-3 rounded-xl border px-3 py-2 text-[11.5px]',
+          !a.proxy?.server
+            ? 'border-amber-500/25 bg-amber-500/[0.06] text-amber-200'
+            : isVn
+              ? 'border-rose-500/30 bg-rose-500/[0.08] text-rose-200'
+              : 'border-brand-400/20 bg-[#0b1220] text-mist-200'
+        )}
+      >
+        <div className="flex items-center gap-1.5">
+          <Globe size={12} className={clsx('shrink-0', !a.proxy?.server ? 'text-amber-400' : isVn ? 'text-rose-400' : 'text-brand-400')} />
+          {a.proxy?.server ? (
+            <span className="truncate font-mono">{a.proxy.server}</span>
+          ) : (
+            <span>Chưa gắn Proxy (đang dùng mạng máy)</span>
+          )}
+        </div>
+        {a.proxyStatus?.exit_ip && (
+          <p className="mt-0.5 truncate font-mono text-[10.5px] opacity-85">
+            IP {a.proxyStatus.exit_ip}
+            {a.proxyStatus.country_code ? ` · ${a.proxyStatus.country_code}` : ''}
+            {a.proxyStatus.city ? ` (${a.proxyStatus.city})` : ''}
+          </p>
+        )}
+      </div>
+
+      {/* Actions */}
+      <div className="mt-4 flex flex-wrap items-center gap-1.5">
+        <Button variant="primary" size="sm" loading={busy} onClick={onOpenBrowser}>
+          {!busy && <MonitorPlay size={13} />} Mở Muse
         </Button>
-        <Button variant="soft" size="sm" disabled={busy} onClick={onKeepalive}>
-          <Activity size={13} /> 保活
+        <Button variant="soft" size="sm" disabled={busy} onClick={onProxy}>
+          <Globe size={12} /> Proxy
+        </Button>
+        <Button variant="soft" size="sm" disabled={busy} onClick={onTest}>
+          <ShieldCheck size={12} /> Kiểm tra
+        </Button>
+        <Button variant="soft" size="sm" disabled={busy} onClick={onKeepalive} title="Giữ phiên đăng nhập">
+          <Activity size={12} />
         </Button>
         <button
           onClick={onRemove}
           disabled={busy}
-          title="删除"
+          title="Xóa tài khoản"
           className="ml-auto grid h-8 w-8 place-items-center rounded-xl border border-rose-500/25 text-rose-400 transition hover:bg-rose-500/10 disabled:opacity-40"
         >
-          <Trash2 size={14} />
+          <Trash2 size={13} />
         </button>
       </div>
     </div>
   );
 }
 
+function OpenLoginModal({ open, onClose, onLaunched }) {
+  const toast = useToast();
+  const [label, setLabel] = useState('');
+  const [proxyServer, setProxyServer] = useState('http://127.0.0.1:7891');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const launch = async () => {
+    if (!proxyServer.trim()) return toast('Vui lòng nhập Proxy để không lộ IP máy', 'error');
+    setBusy(true);
+    try {
+      const proxy = { server: proxyServer.trim(), username: username.trim() };
+      if (password) proxy.password = password;
+      const out = await api.openLoginBrowser({
+        label: label.trim() || undefined,
+        proxy,
+        requireProxy: true,
+      });
+      const s = out.session;
+      toast(`Đã mở cửa sổ Muse qua IP ${s?.exit_ip} (${s?.country_code || 'Proxy'}). Hãy đăng nhập xong rồi bấm «Lưu TK vào tool»!`, 'ok');
+      onLaunched?.();
+      onClose();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Mở Muse đăng nhập tài khoản mới (Qua Proxy)">
+      <div className="space-y-3.5">
+        <div className="rounded-xl border border-brand-400/25 bg-brand-500/[0.06] p-3 text-[12px] leading-relaxed text-mist-200">
+          Cửa sổ Chrome mới sẽ chạy trong profile riêng, <b>ép toàn bộ lưu lượng qua Proxy</b> và kiểm tra IP không phải Việt Nam trước khi mở <code className="rounded bg-black/40 px-1">muse.ai</code>.
+        </div>
+
+        <Field label="Tên gợi nhớ cho tài khoản mới (tùy chọn)">
+          <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Ví dụ: Tài khoản phụ 2" />
+        </Field>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[13px] font-medium text-mist-300">Proxy bắt buộc</span>
+            <button
+              type="button"
+              onClick={() => { setProxyServer('http://127.0.0.1:7891'); setUsername(''); setPassword(''); }}
+              className="text-[11px] text-brand-400 hover:text-brand-300"
+            >
+              Dùng VPN Mỹ (127.0.0.1:7891)
+            </button>
+          </div>
+          <Input
+            value={proxyServer}
+            onChange={(e) => setProxyServer(e.target.value)}
+            placeholder="http://127.0.0.1:7891"
+            className="font-mono text-[12px]"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Username (nếu có)">
+            <Input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Để trống nếu không cần" className="font-mono text-[12px]" />
+          </Field>
+          <Field label="Password (nếu có)">
+            <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Để trống nếu không cần" className="font-mono text-[12px]" />
+          </Field>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-1">
+          <Button variant="outline" onClick={onClose}>Hủy</Button>
+          <Button onClick={launch} loading={busy}>
+            <MonitorPlay size={14} /> Kiểm tra Proxy & Mở Muse
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function ProxyModal({ account, onClose, onDone }) {
+  const toast = useToast();
+  const [server, setServer] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState(null);
+
+  useEffect(() => {
+    if (!account) return;
+    setServer(account.proxy?.server || '');
+    setUsername(account.proxy?.username || '');
+    setPassword('');
+    setTestResult(null);
+  }, [account]);
+
+  if (!account) return null;
+
+  const buildPayload = () => {
+    const s = server.trim();
+    if (!s) return null;
+    const out = { server: s, username: username.trim() };
+    if (password) out.password = password;
+    return out;
+  };
+
+  const runTest = async () => {
+    const payload = buildPayload();
+    if (!payload) return toast('Vui lòng nhập địa chỉ Proxy trước khi kiểm tra', 'error');
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await api.testAccountProxy(account.id, payload);
+      setTestResult(res);
+      if (res.ok) toast(`Proxy thông suốt · IP: ${res.exit_ip}`, 'ok');
+      else toast(res.message || 'Kiểm tra Proxy thất bại', 'error');
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const save = async () => {
+    const payload = buildPayload();
+    if (!payload) return toast('Vui lòng nhập địa chỉ Proxy hoặc bấm «Gỡ Proxy»', 'error');
+    setSaving(true);
+    try {
+      const out = await api.setAccountProxy(account.id, payload);
+      toast(out?.reset ? 'Đã lưu Proxy & reset Muse sang vùng mới' : 'Đã lưu Proxy cho tài khoản', 'ok');
+      onDone();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const clearProxy = async () => {
+    setSaving(true);
+    try {
+      await api.setAccountProxy(account.id, null);
+      toast('Đã gỡ Proxy & reset Muse về mạng trực tiếp', 'ok');
+      onDone();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal open={!!account} onClose={onClose} title={`Cấu hình Proxy · ${account.label}`}>
+      <div className="space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#0d111c] px-3.5 py-2.5 text-[11.5px] text-mist-300">
+          <span>Dùng VPN Mỹ cài sẵn của tool (cổng 7891)?</span>
+          <button
+            type="button"
+            onClick={() => {
+              setServer('http://127.0.0.1:7891');
+              setUsername('');
+              setPassword('');
+              setTestResult(null);
+            }}
+            className="rounded-lg bg-brand-500/15 px-2.5 py-1 font-mono text-[11px] text-brand-300 transition hover:bg-brand-500/25"
+          >
+            Điền http://127.0.0.1:7891
+          </button>
+        </div>
+
+        <Field
+          label="Địa chỉ Proxy"
+          hint="Hỗ trợ http://host:port, socks5://host:port hoặc dán kèm user:pass (vd http://user:pass@ip:port)"
+        >
+          <Input
+            value={server}
+            onChange={(e) => setServer(e.target.value)}
+            placeholder="http://127.0.0.1:7891"
+            className="font-mono text-[12px]"
+          />
+        </Field>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Tên đăng nhập (nếu có)">
+            <Input
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="Để trống nếu không cần"
+              className="font-mono text-[12px]"
+            />
+          </Field>
+          <Field label={account.proxy?.has_password ? 'Mật khẩu (đang lưu)' : 'Mật khẩu (nếu có)'}>
+            <Input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={account.proxy?.has_password ? 'Để trống để giữ mật khẩu cũ' : 'Để trống nếu không cần'}
+              className="font-mono text-[12px]"
+            />
+          </Field>
+        </div>
+
+        {testResult && (
+          <div
+            className={clsx(
+              'rounded-xl border p-3 text-[12px]',
+              testResult.ok
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+            )}
+          >
+            <p className="font-medium">
+              {testResult.exit_ip ? `IP thoát: ${testResult.exit_ip}` : 'Không kết nối được Proxy'}
+              {(testResult.country || testResult.country_code) && ` · ${testResult.country || ''} (${testResult.country_code || ''})`}
+              {testResult.region && ` · ${testResult.region}`}
+              {testResult.session_ok === true && ' · Phiên Muse hợp lệ'}
+              {testResult.session_ok === false && ' · Cookie Muse hết hạn hoặc bị chặn'}
+            </p>
+            {testResult.timezone && (
+              <p className="mt-1 font-mono text-[11px] opacity-80">Múi giờ trình duyệt: {testResult.timezone}</p>
+            )}
+            {testResult.message && <p className="mt-1 text-[11px] opacity-85">{testResult.message}</p>}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex gap-2">
+            <Button variant="soft" onClick={runTest} loading={testing} disabled={saving}>
+              Kiểm tra Proxy
+            </Button>
+            {account.proxy?.server && (
+              <Button variant="danger" onClick={clearProxy} disabled={saving || testing}>
+                Gỡ Proxy
+              </Button>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={onClose}>Đóng</Button>
+            <Button onClick={save} loading={saving} disabled={testing}>Lưu Proxy</Button>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function BindDrawer({ open, onClose, onDone }) {
   const toast = useToast();
   const [code, setCode] = useState(null);
-  const [status, setStatus] = useState('idle'); // idle | creating | waiting | done | expired | error
+  const [status, setStatus] = useState('idle');
   const [err, setErr] = useState('');
   const [copied, setCopied] = useState('');
 
@@ -397,7 +837,6 @@ function BindDrawer({ open, onClose, onDone }) {
     return () => { cancelled = true; };
   }, [open]);
 
-  // 轮询绑定状态
   useEffect(() => {
     if (status !== 'waiting' || !code) return undefined;
     const t = setInterval(async () => {
@@ -422,26 +861,25 @@ function BindDrawer({ open, onClose, onDone }) {
       setCopied(key);
       setTimeout(() => setCopied(''), 1600);
     } catch {
-      toast('复制失败，请手动选中', 'error');
+      toast('Sao chép thất bại, vui lòng tự bôi đen để chép', 'error');
     }
   };
 
   const steps = [
-    ['复制绑定链接', '复制下方链接（或绑定码）'],
-    ['打开已登录 muse.ai 的浏览器', '确保该浏览器已安装 Muse 浏览器扩展'],
-    ['在该浏览器中打开链接', '扩展会自动读取登录态并提交'],
-    ['等待完成', '本页自动检测，绑定成功后账号进入账号池'],
+    ['Sao chép liên kết', 'Sao chép liên kết (hoặc mã liên kết) bên dưới'],
+    ['Mở trình duyệt đã đăng nhập muse.ai', 'Đảm bảo trình duyệt đã cài tiện ích Muse'],
+    ['Mở liên kết trong trình duyệt đó', 'Tiện ích sẽ tự động đọc phiên đăng nhập và gửi về'],
+    ['Chờ hoàn tất', 'Trang này tự động kiểm tra và đưa tài khoản vào danh sách'],
   ];
 
   return (
-    <Drawer open={open} onClose={onClose} title="一键绑定流程" subtitle="通过绑定链接快速绑定账号，免 F12 找 Cookie">
+    <Drawer open={open} onClose={onClose} title="Quy trình liên kết nhanh" subtitle="Liên kết bằng đường dẫn, không cần mở F12 tìm Cookie">
       <div className="space-y-5">
-        {/* 绑定码 */}
         <div className="panel p-4">
-          <p className="mb-2.5 text-[13px] font-medium text-mist-100">绑定授权码</p>
+          <p className="mb-2.5 text-[13px] font-medium text-mist-100">Mã xác thực liên kết</p>
           {status === 'creating' && (
             <div className="flex items-center gap-2 py-3 text-[12.5px] text-mist-400">
-              <Loader2 size={14} className="animate-spin text-brand-400" /> 正在生成绑定码…
+              <Loader2 size={14} className="animate-spin text-brand-400" /> Đang tạo mã liên kết…
             </div>
           )}
           {code && (
@@ -452,7 +890,7 @@ function BindDrawer({ open, onClose, onDone }) {
                 </span>
                 <button
                   onClick={() => copy(code.code, 'code')}
-                  title="复制绑定码"
+                  title="Sao chép mã"
                   className="grid w-11 place-items-center border-l border-white/[0.07] text-mist-300 hover:bg-white/5 hover:text-white"
                 >
                   {copied === 'code' ? <CheckCircle2 size={15} className="text-brand-400" /> : <Copy size={15} />}
@@ -466,7 +904,7 @@ function BindDrawer({ open, onClose, onDone }) {
                   {copied === 'link' ? <CheckCircle2 size={13} /> : <Copy size={13} />}
                 </Button>
                 <a href={link} target="_blank" rel="noreferrer">
-                  <Button size="sm" className="h-9">打开</Button>
+                  <Button size="sm" className="h-9">Mở</Button>
                 </a>
               </div>
             </>
@@ -474,27 +912,26 @@ function BindDrawer({ open, onClose, onDone }) {
 
           {status === 'waiting' && (
             <p className="mt-3 flex items-center gap-2 text-[12px] text-mist-400">
-              <Loader2 size={13} className="animate-spin text-brand-400" /> 等待扩展提交…打开链接后会自动完成
+              <Loader2 size={13} className="animate-spin text-brand-400" /> Đang chờ tiện ích gửi dữ liệu… mở liên kết xong sẽ tự hoàn tất
             </p>
           )}
           {status === 'done' && (
             <p className="mt-3 flex items-center gap-2 rounded-xl bg-emerald-500/10 px-3 py-2 text-[12.5px] text-emerald-300">
-              <CheckCircle2 size={14} /> 绑定成功，账号已进入你的账号池
+              <CheckCircle2 size={14} /> Liên kết thành công, tài khoản đã được thêm vào danh sách
             </p>
           )}
           {status === 'expired' && (
             <p className="mt-3 rounded-xl bg-amber-500/10 px-3 py-2 text-[12.5px] text-amber-200">
-              绑定码已过期，关闭面板后重新点「一键绑定」
+              Mã liên kết đã hết hạn, hãy đóng bảng và bấm lại «Liên kết nhanh»
             </p>
           )}
           {status === 'error' && (
-            <p className="mt-3 rounded-xl bg-rose-500/10 px-3 py-2 text-[12.5px] text-rose-300">{err || '生成绑定码失败'}</p>
+            <p className="mt-3 rounded-xl bg-rose-500/10 px-3 py-2 text-[12.5px] text-rose-300">{err || 'Tạo mã liên kết thất bại'}</p>
           )}
         </div>
 
-        {/* 操作步骤 */}
         <div>
-          <p className="mb-3 text-[13px] font-medium text-mist-100">操作步骤</p>
+          <p className="mb-3 text-[13px] font-medium text-mist-100">Các bước thực hiện</p>
           <ol className="relative space-y-4">
             <span className="absolute bottom-3 left-[11px] top-3 w-px bg-white/[0.07]" />
             {steps.map(([t, d], i) => (
@@ -511,26 +948,25 @@ function BindDrawer({ open, onClose, onDone }) {
           </ol>
         </div>
 
-        {/* 扩展安装 */}
         <div className="panel p-4">
-          <p className="text-[13px] font-medium text-mist-100">没有安装扩展？</p>
+          <p className="text-[13px] font-medium text-mist-100">Chưa cài tiện ích mở rộng?</p>
           <div className="mt-3 flex items-start gap-3 rounded-xl border border-white/[0.06] bg-[#0d111c] p-3">
             <Download size={18} className="mt-0.5 shrink-0 text-mist-300" />
             <div className="text-[11.5px] leading-relaxed text-mist-400">
-              <p className="text-[12.5px] font-medium text-mist-100">下载 Muse 浏览器扩展</p>
-              解压后在 <code className="rounded bg-white/5 px-1">chrome://extensions</code> 打开「开发者模式」→「加载已解压的扩展程序」。支持 Chrome / Edge。
+              <p className="text-[12.5px] font-medium text-mist-100">Tải tiện ích trình duyệt Muse</p>
+              Giải nén rồi vào <code className="rounded bg-white/5 px-1">chrome://extensions</code>, bật «Chế độ dành cho nhà phát triển» → «Tải tiện ích đã giải nén». Hỗ trợ Chrome / Edge.
             </div>
           </div>
           <a href="/download/museapi-video-extension.zip" download className="mt-3 block">
             <Button variant="outline" className="w-full border-brand-400/40 text-brand-300 hover:border-brand-400/70">
-              立即下载 <ExternalLink size={13} />
+              Tải xuống ngay <ExternalLink size={13} />
             </Button>
           </a>
         </div>
 
         <p className="flex items-start gap-2 text-[11.5px] leading-relaxed text-mist-400">
           <Lock size={13} className="mt-0.5 shrink-0" />
-          绑定码约 20 分钟内有效，请尽快使用。此操作只读取 muse.ai 登录态，不会获取你的密码。
+          Mã liên kết có hiệu lực khoảng 20 phút. Thao tác này chỉ đọc phiên đăng nhập muse.ai, không lấy mật khẩu của bạn.
         </p>
       </div>
     </Drawer>
@@ -541,6 +977,7 @@ function ImportModal({ open, onClose, onDone }) {
   const toast = useToast();
   const [label, setLabel] = useState('');
   const [cookie, setCookie] = useState('');
+  const [proxy, setProxy] = useState('http://127.0.0.1:7891');
   const [busy, setBusy] = useState(false);
 
   const paste = async () => {
@@ -548,21 +985,25 @@ function ImportModal({ open, onClose, onDone }) {
       const t = await navigator.clipboard.readText();
       if (t) setCookie(t.trim());
     } catch {
-      toast('浏览器不允许读剪贴板，请手动粘贴', 'error');
+      toast('Trình duyệt không cho phép đọc khay nhớ tạm, vui lòng dán thủ công', 'error');
     }
   };
 
   const submit = async () => {
-    if (cookie.trim().length < 10) return toast('请粘贴 Cookie', 'error');
+    if (cookie.trim().length < 10) return toast('Vui lòng dán Cookie', 'error');
     setBusy(true);
     try {
-      const out = await api.importAccount({ label: label.trim() || undefined, cookie: cookie.trim() });
+      const out = await api.importAccount({
+        label: label.trim() || undefined,
+        cookie: cookie.trim(),
+        proxy: proxy.trim() || undefined,
+      });
       if (out.essentialMissing?.length) {
-        toast(`导入成功，但缺少 ${out.essentialMissing.join(', ')}，可能无法生成`, 'error');
+        toast(`Đã nhập nhưng thiếu ${out.essentialMissing.join(', ')}, có thể không tạo được video`, 'error');
       } else {
-        toast('账号已入库', 'ok');
+        toast('Đã lưu tài khoản', 'ok');
       }
-      setLabel(''); setCookie('');
+      setLabel(''); setCookie(''); setProxy('http://127.0.0.1:7891');
       onDone();
     } catch (e) {
       toast(e.message, 'error');
@@ -572,34 +1013,53 @@ function ImportModal({ open, onClose, onDone }) {
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="粘贴 Cookie 导入">
+    <Modal open={open} onClose={onClose} title="Dán Cookie để nhập tài khoản">
       <div className="space-y-3.5">
-        <Field label="备注名" hint="方便区分多个账号，可留空">
-          <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="比如：主号 / 小号A" />
+        <Field label="Tên gợi nhớ" hint="Giúp phân biệt nhiều tài khoản, có thể để trống">
+          <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Ví dụ: Tài khoản phụ 1" />
         </Field>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[13px] font-medium text-mist-300">Proxy (tùy chọn)</span>
+            <button
+              type="button"
+              onClick={() => setProxy('http://127.0.0.1:7891')}
+              className="text-[11px] text-brand-400 hover:text-brand-300"
+            >
+              Dùng VPN Mỹ (127.0.0.1:7891)
+            </button>
+          </div>
+          <Input
+            value={proxy}
+            onChange={(e) => setProxy(e.target.value)}
+            placeholder="Để trống nếu đi trực tiếp, hoặc nhập http://127.0.0.1:7891"
+            className="font-mono text-[12px]"
+          />
+        </div>
 
         <div>
           <div className="mb-1.5 flex items-center justify-between">
             <span className="text-[13px] font-medium text-mist-300">Cookie</span>
             <button onClick={paste} className="flex items-center gap-1 text-[11.5px] text-brand-400 hover:text-brand-300">
-              <ClipboardPaste size={11} /> 读剪贴板
+              <ClipboardPaste size={11} /> Dán từ bộ nhớ tạm
             </button>
           </div>
           <Textarea
-            rows={6}
+            rows={5}
             value={cookie}
             onChange={(e) => setCookie(e.target.value)}
-            placeholder={'hatch_sess=eyJhbGciOi...; hatch_vml=...; 其他项'}
+            placeholder={'hatch_sess=eyJhbGciOi...; hatch_vml=...; ...'}
             className="font-mono text-[11.5px]"
           />
           <p className="mt-1 text-[11px] text-ink-500">
-            必须包含 <code className="rounded bg-ink-800 px-1">hatch_sess</code>。整段粘贴即可，多余的换行会自动清理。
+            Bắt buộc phải có <code className="rounded bg-ink-800 px-1">hatch_sess</code>. Có thể dán nguyên đoạn, xuống dòng thừa sẽ tự được làm sạch.
           </p>
         </div>
 
         <div className="flex justify-end gap-2 pt-1">
-          <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button onClick={submit} loading={busy}>导入</Button>
+          <Button variant="outline" onClick={onClose}>Hủy</Button>
+          <Button onClick={submit} loading={busy}>Nhập</Button>
         </div>
       </div>
     </Modal>

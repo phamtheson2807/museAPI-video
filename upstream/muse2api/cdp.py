@@ -20,18 +20,32 @@ class CDP:
         self.timeout = timeout
         self._id = 0
         self._lock = threading.Lock()
+        self._closed = False
 
     def send(self, method: str, params: dict | None = None, timeout: float | None = None):
+        if self._closed:
+            raise CDPError(f"{method}: CDP connection closed")
         with self._lock:
+            if self._closed:
+                raise CDPError(f"{method}: CDP connection closed")
             self._id += 1
             mid = self._id
             self.ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
             deadline = time.time() + (timeout or self.timeout)
             while time.time() < deadline:
+                if self._closed:
+                    raise CDPError(f"{method}: CDP connection closed")
                 try:
-                    msg = json.loads(self.ws.recv())
+                    raw = self.ws.recv()
+                    if not raw:
+                        raise CDPError(f"{method}: CDP connection closed")
+                    msg = json.loads(raw)
                 except websocket.WebSocketTimeoutException:
                     continue
+                except (websocket.WebSocketConnectionClosedException, ConnectionError, OSError) as exc:
+                    raise CDPError(f"{method}: CDP connection closed ({exc})") from None
+                except CDPError:
+                    raise
                 except Exception:  # noqa: BLE001
                     continue
                 if msg.get("id") == mid:
@@ -62,11 +76,11 @@ class CDP:
                 on_event(ev)
 
     def close(self):
-        with self._lock:
-            try:
-                self.ws.close()
-            except Exception:  # noqa: BLE001
-                pass
+        self._closed = True
+        try:
+            self.ws.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def http_json(url: str, timeout: float = 5.0):

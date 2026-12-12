@@ -64,6 +64,57 @@ export async function deleteAccount(upstreamId) {
   return call(`/admin/accounts/${encodeURIComponent(upstreamId)}`, { method: 'DELETE' });
 }
 
+export async function updateAccount(upstreamId, payload) {
+  return call(`/admin/accounts/${encodeURIComponent(upstreamId)}`, { method: 'PATCH', body: payload });
+}
+
+export async function testAccountProxy(upstreamId, proxy) {
+  return call(`/admin/accounts/${encodeURIComponent(upstreamId)}/proxy/test`, {
+    method: 'POST',
+    body: proxy ? { proxy } : undefined,
+    timeout: 60_000,
+  });
+}
+
+export async function resetBrowser() {
+  return call('/admin/browser/reset', { method: 'POST', timeout: 120_000 });
+}
+
+export async function openAccountBrowser(upstreamId, requireProxy = true) {
+  return call(`/admin/accounts/${encodeURIComponent(upstreamId)}/open-browser`, {
+    method: 'POST',
+    body: { require_proxy: requireProxy },
+    timeout: 60_000,
+  });
+}
+
+export async function openLoginBrowser({ label, proxy, requireProxy = true } = {}) {
+  const body = { require_proxy: requireProxy };
+  if (label) body.label = label;
+  if (proxy) body.proxy = proxy;
+  return call('/admin/browser/open-login', { method: 'POST', body, timeout: 60_000 });
+}
+
+export async function listBrowserSessions() {
+  return call('/admin/browser/sessions', { timeout: 15_000 });
+}
+
+export async function captureBrowserSession(sid, label) {
+  return call(`/admin/browser/sessions/${encodeURIComponent(sid)}/capture`, {
+    method: 'POST',
+    body: label ? { label } : {},
+    timeout: 30_000,
+  });
+}
+
+export async function closeBrowserSession(sid) {
+  return call(`/admin/browser/sessions/${encodeURIComponent(sid)}/close`, { method: 'POST', timeout: 15_000 });
+}
+
+export async function pullBrowserSessionVideos(sid) {
+  return call(`/admin/browser/sessions/${encodeURIComponent(sid)}/pull-videos`, { method: 'POST', timeout: 240_000 });
+}
+
 export async function testAccount(upstreamId) {
   return call(`/admin/accounts/${encodeURIComponent(upstreamId)}/test`, { method: 'POST', timeout: 180_000 });
 }

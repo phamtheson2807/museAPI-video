@@ -5,18 +5,18 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 /* ------------------------------- Button ------------------------------- */
 export function Button({ variant = 'primary', size = 'md', className, loading, children, ...rest }) {
   const base =
-    'inline-flex items-center justify-center gap-2 rounded-xl font-medium transition-all disabled:opacity-45 disabled:cursor-not-allowed select-none';
+    'inline-flex items-center justify-center gap-2 rounded-xl font-medium transition-all disabled:opacity-45 disabled:cursor-not-allowed select-none cursor-pointer';
   const sizes = {
-    sm: 'h-8 px-3 text-[13px]',
-    md: 'h-10 px-4 text-sm',
-    lg: 'h-11 px-5 text-[15px]',
+    sm: 'h-8 px-3 text-[12.5px]',
+    md: 'h-10 px-4 text-[13.5px]',
+    lg: 'h-11 px-5 text-[14.5px]',
   };
   const variants = {
-    primary: 'mint-btn font-semibold',
-    ghost: 'text-mist-300 hover:text-white hover:bg-white/5',
-    outline: 'border border-white/10 bg-white/[0.02] text-mist-100 hover:border-white/20 hover:bg-white/5',
+    primary: 'cinema-btn font-semibold',
+    ghost: 'text-mist-300 hover:text-white hover:bg-white/[0.06]',
+    outline: 'border border-white/12 bg-white/[0.03] text-mist-100 hover:border-indigo-400/50 hover:bg-white/[0.06]',
     danger: 'bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/25',
-    soft: 'border border-white/[0.06] bg-white/[0.03] text-mist-200 hover:border-white/15 hover:bg-white/[0.06]',
+    soft: 'border border-white/[0.08] bg-white/[0.04] text-mist-200 hover:border-white/20 hover:bg-white/[0.08] hover:text-white',
   };
   return (
     <button
@@ -49,15 +49,15 @@ export function Spinner({ size = 16, className }) {
 export function Field({ label, hint, children, className }) {
   return (
     <label className={clsx('block', className)}>
-      {label && <span className="mb-1.5 block text-[13px] font-medium text-mist-300">{label}</span>}
+      {label && <span className="mb-1.5 block text-[12.5px] font-medium text-mist-300">{label}</span>}
       {children}
-      {hint && <span className="mt-1 block text-xs text-mist-400">{hint}</span>}
+      {hint && <span className="mt-1 block text-[11px] text-mist-400">{hint}</span>}
     </label>
   );
 }
 
 const inputCls =
-  'w-full rounded-xl bg-[#0d111c] border border-white/[0.07] px-3.5 py-2.5 text-sm text-mist-200 placeholder:text-ink-500 outline-none transition focus:border-brand-500/70 focus:ring-2 focus:ring-brand-500/15';
+  'w-full rounded-xl bg-[#090a11] border border-white/[0.09] px-3.5 py-2.5 text-[13.5px] text-mist-100 placeholder:text-mist-400/60 outline-none transition focus:border-indigo-400/75 focus:ring-2 focus:ring-indigo-500/20';
 
 export function Input({ className, ...rest }) {
   return <input className={clsx(inputCls, className)} {...rest} />;
@@ -78,19 +78,23 @@ export function Select({ className, children, ...rest }) {
 /* -------------------------------- Badge -------------------------------- */
 export function Badge({ tone = 'neutral', dot = false, children, className }) {
   const tones = {
-    neutral: 'bg-white/5 text-mist-300',
-    ok: 'bg-emerald-500/12 text-emerald-300',
-    warn: 'bg-amber-500/12 text-amber-300',
-    error: 'bg-rose-500/12 text-rose-300',
-    brand: 'bg-brand-500/15 text-brand-300',
+    neutral: 'bg-white/[0.06] text-mist-300 border border-white/[0.06]',
+    ok: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25',
+    warn: 'bg-amber-500/15 text-amber-300 border border-amber-500/25',
+    error: 'bg-rose-500/15 text-rose-300 border border-rose-500/25',
+    brand: 'bg-indigo-500/20 text-cyan-300 border border-indigo-400/30',
   };
   const dots = {
-    neutral: 'bg-mist-400', ok: 'bg-emerald-400', warn: 'bg-amber-400', error: 'bg-rose-400', brand: 'bg-brand-400',
+    neutral: 'bg-mist-400',
+    ok: 'bg-emerald-400',
+    warn: 'bg-amber-400',
+    error: 'bg-rose-400',
+    brand: 'bg-cyan-400',
   };
   return (
     <span
       className={clsx(
-        'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium',
+        'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium',
         tones[tone],
         className
       )}
@@ -113,11 +117,11 @@ export function Modal({ open, onClose, title, children, width = 'max-w-lg' }) {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className={clsx('card relative w-full fade-in shadow-2xl', width)}>
-        <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-3.5">
+      <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={onClose} />
+      <div className={clsx('card relative w-full overflow-hidden fade-in shadow-2xl', width)}>
+        <div className="flex items-center justify-between border-b border-white/[0.07] bg-white/[0.02] px-5 py-3.5">
           <h3 className="text-[15px] font-semibold text-white">{title}</h3>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-mist-400 hover:bg-ink-700 hover:text-white">
+          <button onClick={onClose} className="rounded-lg p-1.5 text-mist-400 transition hover:bg-white/10 hover:text-white">
             <X size={16} />
           </button>
         </div>
@@ -140,19 +144,19 @@ export function ToastProvider({ children }) {
   }, []);
 
   const tones = {
-    info: 'border-ink-600 bg-ink-800 text-mist-200',
-    ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200',
-    error: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
+    info: 'border-white/15 bg-[#161927]/95 text-mist-100',
+    ok: 'border-emerald-500/40 bg-emerald-950/90 text-emerald-200',
+    error: 'border-rose-500/40 bg-rose-950/90 text-rose-200',
   };
 
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div className="pointer-events-none fixed right-5 top-[84px] z-[60] flex w-full max-w-sm flex-col items-end gap-2">
+      <div className="pointer-events-none fixed right-5 top-[72px] z-[70] flex w-full max-w-sm flex-col items-end gap-2">
         {items.map((i) => (
           <div
             key={i.id}
-            className={clsx('fade-in w-full rounded-xl border px-4 py-2.5 text-sm shadow-xl', tones[i.tone])}
+            className={clsx('fade-in w-full rounded-xl border px-4 py-2.5 text-[13px] shadow-2xl backdrop-blur-xl', tones[i.tone])}
           >
             {i.msg}
           </div>
@@ -167,15 +171,15 @@ export const useToast = () => useContext(ToastCtx);
 /* ------------------------------- Empty ------------------------------- */
 export function Empty({ icon: Icon, title, desc, action }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-3 py-20 text-center">
+    <div className="flex flex-col items-center justify-center gap-3.5 py-20 text-center">
       {Icon && (
-        <div className="grid h-14 w-14 place-items-center rounded-2xl bg-ink-800 text-mist-400">
+        <div className="grid h-14 w-14 place-items-center rounded-2xl border border-white/[0.08] bg-white/[0.03] text-cyan-300">
           <Icon size={24} />
         </div>
       )}
       <div>
-        <p className="text-[15px] font-medium text-mist-200">{title}</p>
-        {desc && <p className="mt-1 text-[13px] text-mist-400">{desc}</p>}
+        <p className="text-[15px] font-semibold text-white">{title}</p>
+        {desc && <p className="mt-1 max-w-md text-[13px] text-mist-400">{desc}</p>}
       </div>
       {action}
     </div>
@@ -183,7 +187,7 @@ export function Empty({ icon: Icon, title, desc, action }) {
 }
 
 /* ------------------------------- Drawer ------------------------------- */
-export function Drawer({ open, onClose, title, subtitle, children, width = 'w-[380px]' }) {
+export function Drawer({ open, onClose, title, subtitle, children, width = 'w-[400px]' }) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e) => e.key === 'Escape' && onClose?.();
@@ -194,23 +198,23 @@ export function Drawer({ open, onClose, title, subtitle, children, width = 'w-[3
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
-      <div className="absolute inset-0 bg-black/45 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/55 backdrop-blur-[2px]" onClick={onClose} />
       <aside
         className={clsx(
-          'relative flex h-full max-w-full flex-col border-l border-white/[0.06] bg-[#0f1320] shadow-2xl fade-in',
+          'relative flex h-full max-w-full flex-col border-l border-white/[0.08] bg-[#0b0d16]/95 shadow-2xl backdrop-blur-2xl fade-in',
           width
         )}
       >
-        <div className="flex items-start justify-between px-6 pb-4 pt-6">
+        <div className="flex items-start justify-between border-b border-white/[0.07] px-6 pb-4 pt-5">
           <div>
-            <h3 className="text-[17px] font-semibold text-white">{title}</h3>
+            <h3 className="text-[16px] font-semibold text-white">{title}</h3>
             {subtitle && <p className="mt-1 text-[12px] text-mist-400">{subtitle}</p>}
           </div>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-mist-400 hover:bg-white/5 hover:text-white">
+          <button onClick={onClose} className="rounded-lg p-1.5 text-mist-400 hover:bg-white/10 hover:text-white">
             <X size={17} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">{children}</div>
       </aside>
     </div>
   );

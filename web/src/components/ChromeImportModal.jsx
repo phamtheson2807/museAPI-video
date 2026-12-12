@@ -6,17 +6,12 @@ import { clsx } from 'clsx';
 import { api } from '../lib/api.js';
 import { useToast } from './ui.jsx';
 
-/**
- * 多环境导入：
- *  - 本机 Chrome：可指定 profile（多账号 / 多环境常见）
- *  - 自定义 CDP 端口：接 AdsPower / BitBrowser 等指纹浏览器
- */
 export default function ChromeImportModal({ open, onClose, onDone }) {
   const toast = useToast();
   const [source, setSource] = useState('chrome'); // chrome | port
   const [status, setStatus] = useState(null);
   const [checking, setChecking] = useState(false);
-  const [phase, setPhase] = useState('idle'); // idle | working | done | error
+  const [phase, setPhase] = useState('idle');
   const [msg, setMsg] = useState('');
   const [label, setLabel] = useState('');
   const [result, setResult] = useState(null);
@@ -62,8 +57,7 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
 
   const doBind = async () => {
     setPhase('working');
-    setMsg(source === 'port' ? `正在连接 ${port} 端口…` : '正在重启 Chrome 并读取 Cookie…');
-    // 没填备注名时，自动用环境名，方便多账号区分
+    setMsg(source === 'port' ? `Đang kết nối cổng ${port}…` : 'Đang khởi động lại Chrome và đọc Cookie…');
     const fallbackLabel = source === 'chrome'
       ? (currentProfile?.name || 'chrome')
       : `port-${port}`;
@@ -74,7 +68,7 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
         : await api.chromeRestartBind(finalLabel, profileDir || undefined);
       setResult(out);
       setPhase('done');
-      toast('账号已导入', 'ok');
+      toast('Đã nhập tài khoản', 'ok');
       onDone?.();
     } catch (e) {
       setPhase('error');
@@ -85,7 +79,7 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
   const closeDebug = async () => {
     try {
       await api.chromeCloseDebug();
-      toast('已关闭调试模式', 'ok');
+      toast('Đã đóng chế độ gỡ lỗi', 'ok');
       await check();
     } catch (e) {
       toast(e.message, 'error');
@@ -99,12 +93,11 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
       const out = await api.chromeScan();
       setScanResult(out);
       if (out.ports?.length) {
-        // 优先选有 muse 登录态的那个
         const best = out.ports.find((p) => p.hasMuse === true) || out.ports[0];
         setCustomPort(String(best.port));
-        toast(`找到 ${out.ports.length} 个 CDP 端口`, 'ok');
+        toast(`Tìm thấy ${out.ports.length} cổng CDP`, 'ok');
       } else {
-        toast('没发现 CDP 端口，请先启动浏览器环境', 'error');
+        toast('Không thấy cổng CDP nào, vui lòng mở hồ sơ trình duyệt trước', 'error');
       }
     } catch (e) {
       toast(e.message, 'error');
@@ -122,7 +115,7 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
       <div className="relative flex max-h-[90vh] w-full max-w-lg flex-col rounded-2xl border border-[#1e2432] bg-ink-850 shadow-2xl fade-in">
         <div className="flex items-center justify-between border-b border-[#1e2432] px-5 py-3.5">
           <h3 className="flex items-center gap-2 text-[14px] font-semibold text-white">
-            <Chrome size={15} className="text-brand-400" /> 从浏览器自动导入
+            <Chrome size={15} className="text-brand-400" /> Nhập tự động từ trình duyệt
           </h3>
           <button onClick={onClose} className="rounded-lg p-1.5 text-mist-400 hover:bg-ink-700 hover:text-white">
             <X size={15} />
@@ -130,11 +123,10 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {/* 来源切换 */}
           <div className="flex gap-1 rounded-xl bg-ink-900 p-1">
             {[
-              ['chrome', '本机 Chrome', Chrome],
-              ['port', '自定义端口', Plug],
+              ['chrome', 'Chrome trên máy', Chrome],
+              ['port', 'Cổng tùy chỉnh', Plug],
             ].map(([k, text, Icon]) => (
               <button
                 key={k}
@@ -149,19 +141,18 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
             ))}
           </div>
 
-          {/* 本机 Chrome */}
           {source === 'chrome' && (
             <>
               <div>
                 <label className="mb-1.5 block text-[12px] text-mist-300">
-                  浏览器环境（Profile）
+                  Hồ sơ trình duyệt (Profile)
                   {status?.profiles?.length > 0 && (
-                    <span className="ml-1 text-ink-500">共 {status.profiles.length} 个</span>
+                    <span className="ml-1 text-ink-500">({status.profiles.length} hồ sơ)</span>
                   )}
                 </label>
                 {checking ? (
                   <div className="flex items-center gap-2 py-2 text-[12px] text-mist-400">
-                    <Loader2 size={12} className="animate-spin" /> 读取中…
+                    <Loader2 size={12} className="animate-spin" /> Đang đọc…
                   </div>
                 ) : status?.profiles?.length ? (
                   <select
@@ -171,17 +162,17 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
                   >
                     {status.profiles.map((p) => (
                       <option key={p.dir} value={p.dir}>
-                        {p.name}　（{p.dir}
-                        {p.activeTime ? ` · ${new Date(p.activeTime).toLocaleDateString('zh-CN')}` : ''}）
+                        {p.name} ({p.dir}
+                        {p.activeTime ? ` · ${new Date(p.activeTime).toLocaleDateString('vi-VN')}` : ''})
                       </option>
                     ))}
                   </select>
                 ) : (
-                  <p className="text-[12px] text-mist-400">没有读到 profile 列表</p>
+                  <p className="text-[12px] text-mist-400">Không đọc được danh sách profile</p>
                 )}
                 {currentProfile && (
                   <p className="mt-1 font-mono text-[10.5px] text-ink-500">
-                    将在「{currentProfile.name}」这个环境里读取 muse.ai 登录态
+                    Sẽ đọc phiên đăng nhập muse.ai trong hồ sơ «{currentProfile.name}»
                   </p>
                 )}
               </div>
@@ -189,31 +180,30 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
               {needsRestart && (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
                   <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-amber-200">
-                    <AlertTriangle size={13} /> 需要重启 Chrome
+                    <AlertTriangle size={13} /> Cần khởi động lại Chrome
                   </p>
                   <ul className="mt-1.5 space-y-1 pl-4 text-[11.5px] leading-relaxed text-amber-200/80" style={{ listStyle: 'disc' }}>
-                    <li>会关闭当前所有 Chrome 窗口（含其他 profile）</li>
-                    <li>重启后自动切到上面选的环境，标签页会恢复</li>
-                    <li>确保这个环境里 muse.ai 是登录状态</li>
+                    <li>Sẽ đóng toàn bộ cửa sổ Chrome hiện tại (gồm các profile khác)</li>
+                    <li>Mở lại đúng hồ sơ đã chọn và khôi phục các tab cũ</li>
+                    <li>Đảm bảo hồ sơ này đã đăng nhập sẵn muse.ai</li>
                   </ul>
                 </div>
               )}
             </>
           )}
 
-          {/* 自定义端口 */}
           {source === 'port' && (
             <>
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-[12px] text-mist-300">CDP 调试端口</label>
+                  <label className="text-[12px] text-mist-300">Cổng gỡ lỗi CDP</label>
                   <button
                     onClick={scanPorts}
                     disabled={scanning}
                     className="flex items-center gap-1 text-[11px] text-brand-400 hover:text-brand-300 disabled:opacity-50"
                   >
                     {scanning ? <Loader2 size={10} className="animate-spin" /> : <Search size={10} />}
-                    {scanning ? '扫描中…' : '扫描本机'}
+                    {scanning ? 'Đang quét…' : 'Quét trên máy'}
                   </button>
                 </div>
                 <input
@@ -223,19 +213,18 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
                   className="h-10 w-full rounded-lg border border-[#1e2432] bg-ink-900 px-3 font-mono text-[12.5px] text-mist-100 outline-none focus:border-brand-500/50"
                 />
 
-                {/* 扫描结果 */}
                 {scanResult && (
                   <div className="mt-2 rounded-lg border border-[#232a38] bg-ink-900/60 p-2">
                     {scanResult.ports?.length === 0 ? (
                       <p className="px-1 py-1 text-[11px] leading-relaxed text-mist-400">
-                        扫描了 {scanResult.scanned} 个监听端口，没有发现 CDP 调试端口。
+                        Đã quét {scanResult.scanned} cổng đang nghe nhưng không thấy cổng gỡ lỗi CDP.
                         <br />
-                        说明目前没有浏览器以调试模式运行 —— 先在 AdsPower / BitBrowser 里启动环境。
+                        Hãy mở hồ sơ trong AdsPower / BitBrowser trước rồi quét lại.
                       </p>
                     ) : (
                       <>
                         <p className="mb-1.5 px-1 text-[10.5px] text-ink-500">
-                          扫描 {scanResult.scanned} 个端口，找到 {scanResult.ports.length} 个 CDP：
+                          Đã quét {scanResult.scanned} cổng, tìm thấy {scanResult.ports.length} cổng CDP:
                         </p>
                         <div className="space-y-1">
                           {scanResult.ports.map((p) => (
@@ -253,10 +242,10 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
                               </span>
                               {p.hasMuse === true ? (
                                 <span className="rounded bg-brand-500/20 px-1.5 py-0.5 text-[9.5px] text-brand-300">
-                                  有 muse 登录态
+                                  Đã đăng nhập muse
                                 </span>
                               ) : p.hasMuse === false ? (
-                                <span className="text-[9.5px] text-ink-500">未登录 muse</span>
+                                <span className="text-[9.5px] text-ink-500">Chưa đăng nhập muse</span>
                               ) : (
                                 <span className="text-[9.5px] text-ink-500">?</span>
                               )}
@@ -269,7 +258,7 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
                 )}
 
                 <p className="mt-1.5 text-[11px] leading-relaxed text-mist-400">
-                  适用于 AdsPower / BitBrowser 等指纹浏览器：先启动目标环境，再点「扫描本机」自动发现端口。
+                  Dùng cho AdsPower / BitBrowser: mở hồ sơ mục tiêu rồi bấm «Quét trên máy» để tự tìm cổng.
                 </p>
               </div>
 
@@ -277,7 +266,7 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
                 <div className="flex flex-wrap gap-1.5">
                   {status.fingerprintBrowsers.map((b) => (
                     <span key={b.name} className="rounded-full border border-[#232a38] px-2.5 py-1 text-[10.5px] text-mist-400">
-                      检测到 {b.name}
+                      Phát hiện {b.name}
                     </span>
                   ))}
                 </div>
@@ -285,37 +274,35 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
 
               <div className="rounded-xl border border-[#232a38] px-3 py-2.5">
                 <p className="text-[11px] leading-relaxed text-mist-400">
-                  <b className="text-mist-200">AdsPower</b>：启动环境后，在其 API 响应或设置里能看到调试端口。<br />
-                  <b className="text-mist-200">BitBrowser</b>：环境详情里有「调试端口」字段。<br />
-                  端口只接受本机连接（127.0.0.1）。
+                  <b className="text-mist-200">AdsPower</b>: Sau khi mở profile, xem cổng debug trong phần phản hồi API hoặc cài đặt.<br />
+                  <b className="text-mist-200">BitBrowser</b>: Xem mục «Debug Port» trong chi tiết profile.<br />
+                  Chỉ chấp nhận kết nối cục bộ (127.0.0.1).
                 </p>
               </div>
             </>
           )}
 
-          {/* 连接状态 */}
           {!checking && status && (
             <div className="space-y-1.5 rounded-xl bg-ink-900 p-3">
-              <Row label="Chrome 已安装" ok={status.chromeInstalled} value={status.chromeInstalled ? '是' : '否'} />
+              <Row label="Đã cài Chrome" ok={status.chromeInstalled} value={status.chromeInstalled ? 'Có' : 'Không'} />
               {source === 'chrome' && (
-                <Row label="Chrome 正在运行" value={status.chromeRunning ? `${status.chromeRunning} 个进程` : '未运行'} />
+                <Row label="Chrome đang chạy" value={status.chromeRunning ? `${status.chromeRunning} tiến trình` : 'Chưa chạy'} />
               )}
               <Row
-                label={`端口 ${status.debugPort}`}
+                label={`Cổng ${status.debugPort}`}
                 ok={portReady}
-                value={portReady ? `已连接（${status.browser}）` : '未响应'}
+                value={portReady ? `Đã kết nối (${status.browser})` : 'Chưa phản hồi'}
               />
             </div>
           )}
 
-          {/* 备注名 */}
           {(phase === 'idle' || phase === 'error') && (
             <div>
-              <label className="mb-1.5 block text-[12px] text-mist-300">备注名（可留空）</label>
+              <label className="mb-1.5 block text-[12px] text-mist-300">Tên gợi nhớ (có thể để trống)</label>
               <input
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
-                placeholder={currentProfile ? `比如：${currentProfile.name}` : '比如：主号'}
+                placeholder={currentProfile ? `Ví dụ: ${currentProfile.name}` : 'Ví dụ: Tài khoản phụ'}
                 className="h-9 w-full rounded-lg border border-[#1e2432] bg-ink-900 px-3 text-[12.5px] text-mist-100 outline-none placeholder:text-mist-400/60 focus:border-brand-500/50"
               />
             </div>
@@ -330,11 +317,11 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
           {phase === 'done' && result && (
             <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5">
               <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-emerald-300">
-                <CheckCircle2 size={14} /> 导入成功
+                <CheckCircle2 size={14} /> Nhập thành công
               </p>
               <p className="mt-1 text-[11.5px] text-mist-400">
-                账号：{result.account?.label} · 读到 {result.cookieCount} 条 Cookie
-                {result.restarted && '（Chrome 已重启）'}
+                Tài khoản: {result.account?.label} · Đã đọc {result.cookieCount} Cookie
+                {result.restarted && ' (Đã khởi động lại Chrome)'}
               </p>
               {result.warning && <p className="mt-1 text-[11px] text-amber-300">{result.warning}</p>}
             </div>
@@ -343,7 +330,7 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
           {phase === 'error' && (
             <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5">
               <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-rose-300">
-                <AlertTriangle size={13} /> 导入失败
+                <AlertTriangle size={13} /> Nhập thất bại
               </p>
               <p className="mt-1 text-[11.5px] leading-relaxed text-rose-200/80">{msg}</p>
             </div>
@@ -353,7 +340,7 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
             <div className="flex items-start gap-2 rounded-lg border border-[#232a38] px-3 py-2">
               <ShieldAlert size={13} className="mt-0.5 shrink-0 text-amber-400" />
               <p className="text-[10.5px] leading-relaxed text-mist-400">
-                调试端口开启期间，本机任何程序都能读到该浏览器的 Cookie。用完可点左下角关掉。
+                Khi cổng gỡ lỗi mở, ứng dụng trên máy có thể đọc Cookie của trình duyệt này. Dùng xong hãy bấm tắt ở góc dưới trái.
               </p>
             </div>
           )}
@@ -365,19 +352,19 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
               onClick={closeDebug}
               className="mr-auto flex items-center gap-1 rounded-lg border border-[#232a38] px-3 py-1.5 text-[11.5px] text-mist-400 hover:border-rose-500/40 hover:text-rose-300"
             >
-              <RotateCcw size={11} /> 关闭调试模式
+              <RotateCcw size={11} /> Đóng chế độ gỡ lỗi
             </button>
           )}
 
           <button onClick={onClose} className="rounded-lg border border-[#232a38] px-4 py-1.5 text-[12px] text-mist-300">
-            {phase === 'done' ? '完成' : '取消'}
+            {phase === 'done' ? 'Hoàn tất' : 'Hủy'}
           </button>
 
           {(phase === 'idle' || phase === 'error') && (
             <>
               {phase === 'error' && (
                 <button onClick={check} className="flex items-center gap-1 rounded-lg border border-[#232a38] px-4 py-1.5 text-[12px] text-mist-300">
-                  <RefreshCw size={11} /> 重新检查
+                  <RefreshCw size={11} /> Kiểm tra lại
                 </button>
               )}
               <button
@@ -387,8 +374,8 @@ export default function ChromeImportModal({ open, onClose, onDone }) {
               >
                 <Zap size={12} />
                 {source === 'port'
-                  ? '连接并导入'
-                  : portReady ? '立即读取并导入' : '重启 Chrome 并导入'}
+                  ? 'Kết nối & Nhập'
+                  : portReady ? 'Đọc & Nhập ngay' : 'Khởi động lại Chrome & Nhập'}
               </button>
             </>
           )}

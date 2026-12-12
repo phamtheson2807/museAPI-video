@@ -37,6 +37,8 @@ import json
 import logging
 import os
 import re
+import socket
+import subprocess
 import threading
 import time
 import uuid
@@ -55,7 +57,8 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
 from engine import MuseProxyError
 from store import Store, account_expiry, min_expiry
-from proxy import normalize_server, request_proxy_context, split_proxy_url
+from proxy import HTTPProxyRelay, normalize_server, request_proxy_context, split_proxy_url
+from cdp import CDP, http_json
 
 import sys
 log = logging.getLogger("muse2api")
@@ -1850,6 +1853,32 @@ def admin_status(_=Depends(auth)):
     }
 
 
+@app.post("/admin/browser/reset")
+async def reset_browser(_=Depends(auth)):
+    """Đóng toàn bộ context/Chrome cũ của muse2api và khởi động lại sạch sẽ để nhận vùng/proxy mới."""
+    def _reset():
+        if not GEN_LOCK.acquire(timeout=15):
+            raise HTTPException(409, "Muse đang xử lý tác vụ, vui lòng chờ xong rồi reset lại")
+        try:
+            engine.stop()
+            engine._last_http_renew.clear()
+            engine._proxy_geo_cache.clear()
+            with ACCOUNT_POOL.cond:
+                _PROXY_TEST_RECEIPTS.clear()
+                end_wait = time.monotonic() + 3.0
+                while ACCOUNT_POOL.busy_accounts and time.monotonic() < end_wait:
+                    ACCOUNT_POOL.cond.wait(timeout=0.5)
+            engine.start()
+            return {
+                "ok": True,
+                "browser_running": bool(engine.proc and engine.proc.poll() is None),
+            }
+        finally:
+            GEN_LOCK.release()
+
+    return await asyncio.to_thread(_reset)
+
+
 # ------------------------- 管理：账号池 -------------------------
 @app.get("/admin/accounts")
 def list_accounts(_=Depends(auth)):
@@ -1900,6 +1929,216 @@ def add_account(req: AccountRequest, _=Depends(auth)):
 _PROXY_TEST_RECEIPTS: dict[str, dict] = {}
 _PROXY_TEST_RECEIPT_TTL = 300
 
+_OPEN_BROWSERS: dict[str, dict] = {}
+_OPEN_BROWSERS_LOCK = threading.Lock()
+
+
+def _free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _prune_open_browsers_locked():
+    dead = [sid for sid, item in _OPEN_BROWSERS.items() if item["proc"].poll() is not None]
+    for sid in dead:
+        item = _OPEN_BROWSERS.pop(sid, None)
+        if item and item.get("relay"):
+            try:
+                item["relay"].close()
+            except Exception:
+                pass
+
+
+def _close_open_browser(sid: str) -> bool:
+    with _OPEN_BROWSERS_LOCK:
+        _prune_open_browsers_locked()
+        item = _OPEN_BROWSERS.pop(sid, None)
+    if not item:
+        return False
+    proc = item.get("proc")
+    if proc and proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=4)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    if item.get("relay"):
+        try:
+            item["relay"].close()
+        except Exception:
+            pass
+    return True
+
+
+def _serialize_browser_session(item: dict) -> dict:
+    geo = item.get("geo") or {}
+    return {
+        "id": item["id"],
+        "account_id": item.get("account_id"),
+        "label": item.get("label") or "",
+        "proxy_server": (item.get("proxy") or {}).get("server"),
+        "exit_ip": geo.get("exit_ip"),
+        "country": geo.get("country"),
+        "country_code": geo.get("country_code"),
+        "region": geo.get("region"),
+        "timezone": geo.get("timezone"),
+        "cdp_port": item.get("cdp_port"),
+        "pid": item["proc"].pid if item.get("proc") else None,
+        "started_at": item.get("started_at"),
+    }
+
+
+def _launch_isolated_muse_browser(
+    sid: str,
+    label: str,
+    proxy: dict | None,
+    account_id: str | None = None,
+    cookies: dict | None = None,
+    cookies_exp: dict | None = None,
+    target_url: str = "https://muse.ai/thread/new",
+    require_proxy: bool = True,
+) -> dict:
+    with _OPEN_BROWSERS_LOCK:
+        _prune_open_browsers_locked()
+        existing = _OPEN_BROWSERS.get(sid)
+        if existing and existing["proc"].poll() is None:
+            return {"already_open": True, "session": _serialize_browser_session(existing)}
+
+    if require_proxy and not proxy:
+        raise HTTPException(
+            400,
+            "Tài khoản chưa gắn Proxy. Hãy gắn Proxy (vd http://127.0.0.1:7891) trước khi mở để không lộ IP máy.",
+        )
+
+    geo = {}
+    if proxy:
+        geo = engine.probe_proxy_geo(proxy, force=True)
+        if not geo.get("exit_ip"):
+            import ipaddress
+            import requests
+            try:
+                with request_proxy_context(proxy) as proxy_options, requests.Session() as session:
+                    session.trust_env = False
+                    r = session.get("https://api.ipify.org?format=json", timeout=(5, 8), allow_redirects=False, **proxy_options)
+                if r.status_code == 200:
+                    geo["exit_ip"] = str(ipaddress.ip_address(r.json()["ip"]))
+            except Exception:
+                pass
+        if not geo.get("exit_ip"):
+            raise HTTPException(400, "Không kết nối được Proxy — đã chặn mở Muse để tránh dính IP máy!")
+        if geo.get("country_code") == "VN":
+            raise HTTPException(400, f"Cảnh báo: Proxy đang ra IP Việt Nam ({geo.get('exit_ip')}), đã chặn mở Muse!")
+
+    safe_sid = re.sub(r"[^a-zA-Z0-9_-]", "_", sid)
+    profile_dir = os.path.join(CFG.data_dir, "browser-profiles", safe_sid)
+    os.makedirs(profile_dir, exist_ok=True)
+    for lock_name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        lp = os.path.join(profile_dir, lock_name)
+        if os.path.exists(lp) or os.path.islink(lp):
+            try:
+                os.unlink(lp)
+            except Exception:
+                pass
+
+    relay = HTTPProxyRelay(proxy) if proxy else None
+    cdp_port = _free_local_port()
+    args = [
+        CFG.chromium,
+        f"--user-data-dir={profile_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--lang=en-US",
+        f"--remote-debugging-port={cdp_port}",
+        "--remote-allow-origins=*",
+        "--window-size=1280,880",
+        "--app=about:blank",
+    ]
+    if relay:
+        args.extend([f"--proxy-server={relay.url}", "--proxy-bypass-list=<-loopback>"])
+
+    proc = None
+    try:
+        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        page_ws = None
+        for _ in range(40):
+            if proc.poll() is not None:
+                raise HTTPException(500, "Trình duyệt Chrome tự thoát khi khởi chạy")
+            try:
+                targets = http_json(f"http://127.0.0.1:{cdp_port}/json", timeout=1.5)
+                page_t = next((t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")), None)
+                if page_t:
+                    page_ws = page_t["webSocketDebuggerUrl"]
+                    break
+            except Exception:
+                pass
+            time.sleep(0.25)
+
+        if not page_ws:
+            raise HTTPException(500, "Không kết nối được cổng điều khiển trình duyệt Chrome")
+
+        page = CDP(page_ws, timeout=30)
+        try:
+            page.send("Network.enable")
+            page.send("Page.enable")
+            try:
+                page.send("Emulation.setLocaleOverride", {"locale": "en-US"})
+            except Exception:
+                pass
+            if geo.get("timezone"):
+                try:
+                    page.send("Emulation.setTimezoneOverride", {"timezoneId": geo["timezone"]})
+                except Exception:
+                    pass
+            if cookies:
+                engine._apply_cookies(page, cookies, cookies_exp)
+            page.send("Page.navigate", {"url": target_url})
+        finally:
+            page.close()
+
+        item = {
+            "id": sid,
+            "account_id": account_id,
+            "label": label,
+            "proxy": proxy,
+            "geo": geo,
+            "relay": relay,
+            "cdp_port": cdp_port,
+            "proc": proc,
+            "started_at": int(time.time()),
+        }
+        with _OPEN_BROWSERS_LOCK:
+            _OPEN_BROWSERS[sid] = item
+        return {"already_open": False, "session": _serialize_browser_session(item)}
+    except Exception:
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        if relay:
+            relay.close()
+        raise
+
+
+class OpenLoginBrowserRequest(BaseModel):
+    label: str = ""
+    proxy: AccountProxy | None = None
+    require_proxy: bool = True
+
+
+class CaptureBrowserRequest(BaseModel):
+    label: str = ""
+
+
+class OpenAccountBrowserRequest(BaseModel):
+    require_proxy: bool = True
+
 
 def _proxy_test_identity(proxy: dict, cookies: dict | None) -> str:
     value = json.dumps({"proxy": proxy, "cookies": cookies or {}},
@@ -1928,6 +2167,7 @@ def patch_account(aid: str, req: AccountPatch, _=Depends(auth)):
                     changes["proxy_status"] = dict(receipt["result"])
                     changes["note"] = "代理配置已保存，账号浏览器状态待测试"
                 engine._last_http_renew.pop(aid, None)
+                engine._proxy_geo_cache.clear()
             _PROXY_TEST_RECEIPTS.pop(aid, None)
         acc = store.update_account(aid, **changes)
         return store.public_account(acc)
@@ -1955,10 +2195,27 @@ def test_account_proxy(aid: str, req: ProxyTestRequest | None = None, _=Depends(
                 raise MuseProxyError("代理出口检测未成功，请检查代理连接或认证")
             result["exit_ip"] = str(ipaddress.ip_address(response.json()["ip"]))
             result["proxy_reachable"] = True
+            geo = engine.probe_proxy_geo(proxy, force=True)
+            if geo:
+                result.update({k: v for k, v in geo.items() if v is not None})
             checked = engine.renew_session_http(acc.get("cookies") or {}, acc.get("cookies_exp"),
                                                 wake_vm=False, proxy=proxy)
-            result.update(ok=True, session_ok=True, workspace_status=checked.get("status"),
-                          message="代理出口与 Muse 会话检查通过；生成能力请使用账号测试和实际任务验证")
+            cc = result.get("country_code")
+            if cc == "VN":
+                result.update(
+                    ok=False,
+                    session_ok=True,
+                    workspace_status=checked.get("status"),
+                    message="Cảnh báo: Proxy đang có IP tại Việt Nam (VN), chưa chuyển sang vùng nước ngoài!",
+                )
+            else:
+                region_txt = f" ({result.get('country') or cc})" if (result.get("country") or cc) else ""
+                result.update(
+                    ok=True,
+                    session_ok=True,
+                    workspace_status=checked.get("status"),
+                    message=f"Proxy kết nối tốt{region_txt} và phiên Muse hợp lệ",
+                )
         except MuseAuthError:
             result.update(session_ok=False, message="代理可连接，但 Muse 会话认证失败，请重新导入 Cookie")
         except MuseProxyError as exc:
@@ -1980,6 +2237,248 @@ def test_account_proxy(aid: str, req: ProxyTestRequest | None = None, _=Depends(
                     store.update_account(aid, proxy_status=dict(recorded))
         result["tested_saved_proxy"] = tested_saved
         return result
+
+
+@app.post("/admin/accounts/{aid}/open-browser")
+async def open_account_browser(aid: str, req: OpenAccountBrowserRequest | None = None, _=Depends(auth)):
+    """Mở cửa sổ trình duyệt riêng cho tài khoản Muse, ép chạy qua đúng Proxy của tài khoản."""
+    acc = store.get_account(aid)
+    if not acc:
+        raise HTTPException(404, "Tài khoản không tồn tại")
+    proxy = acc.get("proxy") or None
+    require_proxy = True if req is None else bool(req.require_proxy)
+    sid = f"acc_{aid}"
+    res = await asyncio.to_thread(
+        _launch_isolated_muse_browser,
+        sid,
+        acc.get("label") or aid,
+        proxy,
+        aid,
+        acc.get("cookies") or None,
+        acc.get("cookies_exp") or None,
+        "https://muse.ai/thread/new",
+        require_proxy,
+    )
+    return {"ok": True, **res}
+
+
+@app.post("/admin/browser/open-login")
+async def open_login_browser(req: OpenLoginBrowserRequest | None = None, _=Depends(auth)):
+    """Mở cửa sổ trình duyệt cô lập qua Proxy để đăng nhập tài khoản Muse mới mà không dính IP máy."""
+    req = req or OpenLoginBrowserRequest()
+    proxy = req.proxy.configuration() if req.proxy else None
+    sid = f"login_{uuid.uuid4().hex[:10]}"
+    label = (req.label or "").strip() or f"muse-{time.strftime('%m-%d %H:%M')}"
+    res = await asyncio.to_thread(
+        _launch_isolated_muse_browser,
+        sid,
+        label,
+        proxy,
+        None,
+        None,
+        None,
+        "https://muse.ai/",
+        bool(req.require_proxy),
+    )
+    return {"ok": True, **res}
+
+
+@app.get("/admin/browser/sessions")
+def list_browser_sessions(_=Depends(auth)):
+    with _OPEN_BROWSERS_LOCK:
+        _prune_open_browsers_locked()
+        sessions = [_serialize_browser_session(item) for item in _OPEN_BROWSERS.values()]
+    return {"sessions": sessions}
+
+
+@app.post("/admin/browser/sessions/{sid}/capture")
+def capture_browser_session(sid: str, req: CaptureBrowserRequest | None = None, _=Depends(auth)):
+    """Đọc Cookie muse.ai từ cửa sổ trình duyệt đang mở để cập nhật hoặc lưu tài khoản mới (kèm sẵn Proxy)."""
+    with _OPEN_BROWSERS_LOCK:
+        _prune_open_browsers_locked()
+        item = _OPEN_BROWSERS.get(sid)
+    if not item or item["proc"].poll() is not None:
+        raise HTTPException(404, "Cửa sổ Muse này đã đóng")
+
+    cdp_port = item["cdp_port"]
+    try:
+        targets = http_json(f"http://127.0.0.1:{cdp_port}/json", timeout=3)
+    except Exception as exc:
+        raise HTTPException(502, f"Không đọc được trình duyệt đang mở: {exc}") from None
+    page_t = next((t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")), None)
+    if not page_t:
+        raise HTTPException(502, "Không tìm thấy tab Muse trong cửa sổ")
+
+    page = CDP(page_t["webSocketDebuggerUrl"], timeout=15)
+    try:
+        raw = page.send("Network.getCookies", {"urls": ["https://muse.ai"]})
+        raw_list = (raw.get("result") or {}).get("cookies") or []
+    finally:
+        page.close()
+
+    cookies = {}
+    cookies_exp = {}
+    for c in raw_list:
+        name = c.get("name")
+        val = c.get("value")
+        if not name or val is None:
+            continue
+        cookies[name] = val
+        exp = c.get("expires")
+        if isinstance(exp, (int, float)) and exp > 0:
+            cookies_exp[name] = int(exp)
+
+    if "hatch_sess" not in cookies:
+        raise HTTPException(400, "Chưa thấy phiên đăng nhập (hatch_sess) — hãy đăng nhập xong trên cửa sổ Muse rồi bấm lại")
+
+    account_id = item.get("account_id")
+    if account_id and store.get_account(account_id):
+        updated = store.update_account(
+            account_id,
+            cookies=cookies,
+            cookies_exp=cookies_exp,
+            ok=True,
+            note="Đã đồng bộ lại Cookie từ cửa sổ Muse",
+        )
+        return {"ok": True, "created": False, "account": store.public_account(updated)}
+
+    final_label = (req.label if req else "").strip() or item.get("label") or f"muse-{time.strftime('%m-%d %H:%M')}"
+    acc = store.add_account(cookies, final_label, cookies_exp=cookies_exp)
+    changes = {"ok": True, "note": "Đã nhập từ cửa sổ Muse (qua Proxy)"}
+    if item.get("proxy"):
+        changes["proxy"] = item["proxy"]
+    if item.get("geo") and item["geo"].get("exit_ip"):
+        changes["proxy_status"] = {
+            "ok": True,
+            "proxy_configured": True,
+            "proxy_reachable": True,
+            **item["geo"],
+            "session_ok": True,
+            "checked_at": int(time.time()),
+        }
+    updated = store.update_account(acc["id"], **changes)
+    with _OPEN_BROWSERS_LOCK:
+        if sid in _OPEN_BROWSERS:
+            _OPEN_BROWSERS[sid]["account_id"] = acc["id"]
+            _OPEN_BROWSERS[sid]["label"] = final_label
+    return {"ok": True, "created": True, "account": store.public_account(updated)}
+
+
+@app.post("/admin/browser/sessions/{sid}/pull-videos")
+def pull_browser_session_videos(sid: str, _=Depends(auth)):
+    """Quét và tải các video đã tạo trong cửa sổ Muse đang mở về thư mục media của muse2api."""
+    with _OPEN_BROWSERS_LOCK:
+        _prune_open_browsers_locked()
+        item = _OPEN_BROWSERS.get(sid)
+    if not item or item["proc"].poll() is not None:
+        raise HTTPException(404, "Cửa sổ Muse này đã đóng")
+
+    cdp_port = item["cdp_port"]
+    try:
+        targets = http_json(f"http://127.0.0.1:{cdp_port}/json", timeout=3)
+    except Exception as exc:
+        raise HTTPException(502, f"Không đọc được trình duyệt đang mở: {exc}") from None
+
+    page_t = next(
+        (t for t in targets if t.get("type") == "page" and "muse.ai" in (t.get("url") or "") and t.get("webSocketDebuggerUrl")),
+        None,
+    ) or next((t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")), None)
+    if not page_t:
+        raise HTTPException(502, "Không tìm thấy tab Muse trong cửa sổ")
+
+    page = CDP(page_t["webSocketDebuggerUrl"], timeout=60)
+    videos = []
+    seen_hashes = set()
+    os.makedirs(CFG.media_dir, exist_ok=True)
+    try:
+        page.send("Runtime.enable")
+        page_title = (page.js("document.title || ''") or "").strip()
+        last_user_prompt = (page.js("""(function(){
+            var us = [...document.querySelectorAll('div[class*="chat-user-bubble"]')];
+            return us.length ? (us[us.length-1].innerText || '').trim().slice(0, 400) : '';
+        })()""") or "").strip()
+        prompt_label = last_user_prompt or page_title or "Video từ cửa sổ Muse"
+
+        raw_atts = page.js(engine._ATT_JS)
+        atts = json.loads(raw_atts) if raw_atts else []
+
+        for att in atts:
+            src = att.get("vSrc") or att.get("src") or ""
+            if re.search(r"/_next/static/|/assets/|mascot|avatar|emoji", src, re.I):
+                continue
+            is_vid_card = bool(att.get("hasVideo") or att.get("vSrc") or att.get("hasOpenVideo") or "video" in (att.get("tid") or "").lower())
+            if not is_vid_card:
+                continue
+
+            selected_src = att.get("vSrc") or (src if src.endswith((".mp4", ".webm", ".mov")) else "")
+            if not selected_src and att.get("hasOpenVideo") and att.get("openAria"):
+                try:
+                    page.js("""(function(aria){
+                        var b = [...document.querySelectorAll('button,[role=button]')]
+                            .find(function(x){ return (x.getAttribute('aria-label')||'') === aria; });
+                        if (b) b.click();
+                    })(%s)""" % json.dumps(att["openAria"]))
+                    for _ in range(14):
+                        time.sleep(0.4)
+                        v_src = page.js("""(function(){
+                            var vids = [...document.querySelectorAll('[role="dialog"] video, [data-testid^="hatch-chat-attachment-presentation-video"] video')];
+                            var v = vids.find(x => (x.currentSrc || x.src) && !/\\/_next\\/static\\/|\\/assets\\/|mascot/i.test(x.currentSrc || x.src));
+                            return v ? (v.currentSrc || v.src) : '';
+                        })()""") or ""
+                        if v_src:
+                            selected_src = v_src
+                            break
+                except Exception:
+                    pass
+
+            if not selected_src:
+                continue
+
+            raw_res = page.js(engine._EXTRACT_JS % (json.dumps(selected_src), json.dumps("video")), await_promise=True, timeout=180)
+            info = json.loads(raw_res) if isinstance(raw_res, str) else (raw_res or {})
+            if not info.get("ok") or not info.get("b64"):
+                continue
+            mime = (info.get("mime") or "").lower()
+            ext = engine._pick_ext(mime, info.get("url") or selected_src, "video")
+            if ext not in (".mp4", ".webm", ".mov"):
+                continue
+            data = base64.b64decode(info["b64"])
+            digest = hashlib.sha256(data).hexdigest()
+            if digest in seen_hashes:
+                continue
+            seen_hashes.add(digest)
+            fname = f"{uuid.uuid4().hex}{ext}"
+            dst = os.path.join(CFG.media_dir, fname)
+            with open(dst, "wb") as f:
+                f.write(data)
+            videos.append({
+                "filename": fname,
+                "url": f"/v1/media/{fname}",
+                "size": len(data),
+                "prompt": prompt_label,
+            })
+
+            # Close dialog if one was opened so next card or user view stays clean
+            try:
+                page.js("""(function(){
+                    var d = document.querySelector('[role="dialog"]');
+                    if (d) {
+                        var b = d.querySelector('button[aria-label*="close" i], button');
+                        if (b) b.click();
+                    }
+                })()""")
+            except Exception:
+                pass
+    finally:
+        page.close()
+
+    return {"ok": True, "count": len(videos), "videos": videos}
+
+
+@app.post("/admin/browser/sessions/{sid}/close")
+def close_browser_session(sid: str, _=Depends(auth)):
+    closed = _close_open_browser(sid)
+    return {"ok": True, "closed": closed}
 
 
 @app.delete("/admin/accounts/{aid}")
@@ -2842,4 +3341,8 @@ async def _startup():
 
 @app.on_event("shutdown")
 def _shutdown():
+    with _OPEN_BROWSERS_LOCK:
+        sids = list(_OPEN_BROWSERS.keys())
+    for sid in sids:
+        _close_open_browser(sid)
     engine.stop()

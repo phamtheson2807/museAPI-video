@@ -6,20 +6,29 @@ const Ctx = createContext(null);
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [authError, setAuthError] = useState('');
 
   const refresh = useCallback(async () => {
-    if (!getToken()) {
-      setUser(null);
-      setLoading(false);
-      return null;
-    }
+    setLoading(true);
+    setAuthError('');
     try {
-      const { user: u } = await api.me();
-      setUser(u);
-      return u;
-    } catch {
+      try {
+        if (getToken()) {
+          const { user: u } = await api.me();
+          setUser(u);
+          return u;
+        }
+      } catch {
+        setToken('');
+      }
+      const out = await api.autoLogin();
+      setToken(out.token);
+      setUser(out.user);
+      return out.user;
+    } catch (e) {
       setToken('');
       setUser(null);
+      setAuthError(e?.message || 'Không thể kết nối máy chủ cục bộ');
       return null;
     } finally {
       setLoading(false);
@@ -53,8 +62,8 @@ export function AuthProvider({ children }) {
   }, []);
 
   const value = useMemo(
-    () => ({ user, loading, login, register, logout, refresh, patchUser }),
-    [user, loading, login, register, logout, refresh, patchUser]
+    () => ({ user, loading, authError, login, register, logout, refresh, patchUser }),
+    [user, loading, authError, login, register, logout, refresh, patchUser]
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

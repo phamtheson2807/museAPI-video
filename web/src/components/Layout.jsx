@@ -1,84 +1,151 @@
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { Sparkles, Workflow, KeyRound, LogOut } from 'lucide-react';
+import {
+  Film, Network, Users, Sparkles, ShieldCheck, ShieldAlert, RotateCcw, Loader2, Cpu,
+} from 'lucide-react';
 import { clsx } from 'clsx';
-import { useAuth } from '../store/auth.jsx';
+import { api } from '../lib/api.js';
+import { useToast } from './ui.jsx';
 
-/** 侧栏只保留三个入口：快捷创作 / 无限画布 / muse 导入 */
 const NAV = [
-  { to: '/create', label: '快捷创作', icon: Sparkles },
-  { to: '/canvas', label: '无限画布', icon: Workflow },
-  { to: '/accounts', label: 'muse导入', icon: KeyRound },
+  { to: '/create', label: 'Phòng Dựng Video', icon: Film },
+  { to: '/canvas', label: 'Kịch Bản Node', icon: Network },
+  { to: '/accounts', label: 'Tài Khoản & Proxy', icon: Users },
 ];
 
 export default function Layout() {
-  const { user, logout } = useAuth();
   const nav = useNavigate();
-  const initial = (user?.name || user?.email || '?').slice(0, 1).toUpperCase();
+  const toast = useToast();
+  const [pool, setPool] = useState(null);
+  const [resetting, setResetting] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.accounts()
+      .then((d) => { if (alive) setPool(d); })
+      .catch(() => {});
+    load();
+    const t = setInterval(load, 20_000);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+
+  const quickReset = async () => {
+    setResetting(true);
+    try {
+      await api.resetMuse();
+      toast('Đã reset nhân Muse và nhận lại Proxy mới', 'ok');
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  const firstProxyAcc = (pool?.accounts || []).find((a) => a.proxyStatus?.exit_ip);
+  const isVnExit = firstProxyAcc?.proxyStatus?.country_code === 'VN';
 
   return (
-    <div className="relative flex h-full overflow-hidden bg-ink-900">
-      {/* ---------------- 细侧栏 ---------------- */}
-      <aside className="relative z-20 flex w-[84px] shrink-0 flex-col items-center border-r border-white/[0.05] bg-[#0b0f19] py-4">
+    <div className="flex h-full flex-col overflow-hidden bg-[#06070c]">
+      {/* ---------------- Top Cinema Command Bar ---------------- */}
+      <header className="glass relative z-30 flex h-[60px] shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] px-4 lg:px-6">
+        {/* Brand */}
         <button
           onClick={() => nav('/create')}
-          title="MuseAPI-Video"
-          className="mint-btn grid h-11 w-11 place-items-center rounded-2xl"
+          className="group flex items-center gap-2.5 text-left"
         >
-          <Sparkles size={20} strokeWidth={2.2} />
+          <span className="cinema-btn grid h-9 w-9 shrink-0 place-items-center rounded-xl transition group-hover:scale-105">
+            <Sparkles size={17} strokeWidth={2.2} />
+          </span>
+          <div className="leading-tight">
+            <p className="flex items-center gap-1.5 text-[15px] font-bold tracking-tight text-white">
+              MuseStudio <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-cyan-300">PRO</span>
+            </p>
+            <p className="hidden font-mono text-[10px] text-mist-400 sm:block">AI Video Workstation</p>
+          </div>
         </button>
 
-        <nav className="mt-8 flex w-full flex-col items-center gap-1.5 px-2">
-          {NAV.map((item) => (
-            <NavItem key={item.to} {...item} />
+        {/* Center Segmented Tabs */}
+        <nav className="flex items-center gap-1 rounded-2xl border border-white/[0.07] bg-[#0a0c14] p-1">
+          {NAV.map(({ to, label, icon: Icon }) => (
+            <NavLink
+              key={to}
+              to={to}
+              className={({ isActive }) =>
+                clsx(
+                  'flex items-center gap-2 rounded-xl px-3 py-1.5 text-[12.5px] font-medium transition sm:px-4',
+                  isActive
+                    ? 'bg-gradient-to-r from-indigo-500/90 to-cyan-500/85 text-white shadow-[0_6px_20px_-6px_rgba(99,102,241,0.85)]'
+                    : 'text-mist-400 hover:bg-white/[0.05] hover:text-white'
+                )
+              }
+            >
+              <Icon size={15} />
+              <span className="hidden md:inline">{label}</span>
+            </NavLink>
           ))}
         </nav>
 
-        <div className="mt-auto flex flex-col items-center gap-2">
-          <span
-            title={`${user?.name || '未命名'} · ${user?.email || ''}`}
-            className="grid h-9 w-9 place-items-center rounded-full border border-white/10 bg-[#161c2c] text-[12px] font-semibold text-mist-100"
-          >
-            {initial}
-          </span>
+        {/* Right Live Telemetry Capsule */}
+        <div className="flex items-center gap-2">
           <button
-            onClick={logout}
-            title="退出登录"
-            className="grid h-8 w-8 place-items-center rounded-lg text-mist-400 transition hover:bg-white/5 hover:text-rose-400"
+            onClick={() => nav('/accounts')}
+            title="Xem & cấu hình Proxy"
+            className={clsx(
+              'hidden items-center gap-1.5 rounded-xl border px-2.5 py-1.5 font-mono text-[11px] transition lg:flex',
+              !firstProxyAcc
+                ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                : isVnExit
+                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+            )}
           >
-            <LogOut size={14} />
+            {isVnExit ? <ShieldAlert size={13} /> : <ShieldCheck size={13} />}
+            <span>
+              {firstProxyAcc
+                ? `${firstProxyAcc.proxyStatus.country_code || 'PROXY'} · ${firstProxyAcc.proxyStatus.exit_ip}`
+                : 'Chưa đo Proxy'}
+            </span>
           </button>
-        </div>
-      </aside>
 
-      {/* ---------------- 主区 ---------------- */}
-      <main className="page-bg min-h-0 min-w-0 flex-1 overflow-y-auto">
+          <button
+            onClick={() => nav('/accounts')}
+            className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-[12px] transition hover:border-indigo-400/50"
+            title="Quản lý tài khoản Muse"
+          >
+            <span className={clsx('h-2 w-2 rounded-full', pool?.summary?.usable ? 'bg-cyan-400 pulse-dot' : 'bg-amber-400')} />
+            <span className="font-mono text-mist-100">
+              {pool?.summary?.usable ? `${pool.summary.usable}/${pool.summary.total} TK` : '0 TK'}
+            </span>
+            {pool?.summary?.weeklyLeftPct != null && (
+              <span className="hidden rounded-md bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10.5px] text-cyan-300 sm:inline">
+                {pool.summary.weeklyLeftPct}%
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={quickReset}
+            disabled={resetting}
+            title="Reset trình duyệt ngầm Muse"
+            className="flex h-8 items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.03] px-2.5 text-[12px] text-mist-300 transition hover:border-cyan-400/50 hover:text-white disabled:opacity-50"
+          >
+            {resetting ? <Loader2 size={13} className="animate-spin text-cyan-400" /> : <RotateCcw size={13} />}
+            <span className="hidden xl:inline">Reset Muse</span>
+          </button>
+
+          <span
+            title="Local Workstation · Đã bỏ qua bước đăng nhập"
+            className="hidden h-8 items-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-2.5 font-mono text-[10.5px] text-mist-400 sm:flex"
+          >
+            <Cpu size={12} className="text-indigo-400" /> LOCAL
+          </span>
+        </div>
+      </header>
+
+      {/* ---------------- Main Workspace ---------------- */}
+      <main className="cinema-bg min-h-0 min-w-0 flex-1 overflow-y-auto">
         <Outlet />
       </main>
     </div>
-  );
-}
-
-function NavItem({ to, label, icon: Icon }) {
-  return (
-    <NavLink
-      to={to}
-      title={label}
-      className={({ isActive }) =>
-        clsx(
-          'group relative flex w-full flex-col items-center gap-1 rounded-2xl py-2.5 transition',
-          isActive ? 'bg-brand-500/[0.12] text-white' : 'text-mist-400 hover:bg-white/[0.04] hover:text-mist-100'
-        )
-      }
-    >
-      {({ isActive }) => (
-        <>
-          {isActive && (
-            <span className="absolute -left-2 top-1/2 h-6 w-[3px] -translate-y-1/2 rounded-full bg-brand-400 shadow-[0_0_10px_rgba(79,227,193,.8)]" />
-          )}
-          <Icon size={19} strokeWidth={1.8} className={isActive ? 'text-brand-300' : ''} />
-          <span className="text-[11px] font-medium tracking-wide">{label}</span>
-        </>
-      )}
-    </NavLink>
   );
 }

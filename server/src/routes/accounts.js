@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { requireAuth } from '../auth.js';
 import {
   listAccounts as localAccounts, upsertAccount, deleteAccountRow, db, now,
-  createBindCode, getBindCode, finishBindCode, failBindCode,
+  createBindCode, getBindCode, finishBindCode, failBindCode, createJob, updateJob,
 } from '../db.js';
 import * as muse from '../muse.js';
 
@@ -150,6 +150,8 @@ r.get('/', requireAuth, async (req, res) => {
       status: up ? (up.ok === true ? 'ok' : up.ok === false ? 'error' : 'unknown') : 'missing',
       note: up?.note || a.note || null,
       expiresAt: up?.expires_at ?? a.expires_at,
+      proxy: up?.proxy || null,
+      proxyStatus: up?.proxy_status || null,
       quota,
       busy: !!up?.busy,
       createdAt: a.created_at,
@@ -190,21 +192,160 @@ r.post('/quota', requireAuth, async (req, res) => {
   }
 });
 
+/* 重置 Muse 浏览器与代理上下文（确保切换代理/地区立即生效） */
+r.post('/reset-muse', requireAuth, async (_req, res) => {
+  try {
+    const out = await muse.resetBrowser();
+    await syncFromUpstream();
+    res.json({ ok: true, browserRunning: !!out?.browser_running });
+  } catch (e) {
+    res.status(e.status || 502).json({ error: e.message });
+  }
+});
+
+/* 列出当前已打开的隔离 Muse 浏览器窗口 */
+r.get('/browser-sessions', requireAuth, async (_req, res) => {
+  try {
+    res.json(await muse.listBrowserSessions());
+  } catch (e) {
+    res.status(e.status || 502).json({ error: e.message });
+  }
+});
+
+/* 打开一个新的隔离 Muse 窗口用于登录新账号（强制走 Proxy） */
+r.post('/open-login-browser', requireAuth, async (req, res) => {
+  try {
+    const proxy = normalizeProxyInput(req.body?.proxy);
+    const label = String(req.body?.label || '').trim();
+    const requireProxy = req.body?.requireProxy !== false;
+    const out = await muse.openLoginBrowser({ label, proxy, requireProxy });
+    res.json(out);
+  } catch (e) {
+    res.status(e.status || 502).json({ error: e.message });
+  }
+});
+
+/* 从隔离 Muse 窗口抓取 Cookie 保存或更新账号 */
+r.post('/browser-sessions/:sid/capture', requireAuth, async (req, res) => {
+  try {
+    const label = String(req.body?.label || '').trim();
+    const out = await muse.captureBrowserSession(req.params.sid, label);
+    const acc = out?.account;
+    if (acc?.id) {
+      upsertAccount({
+        upstreamId: acc.id,
+        label: acc.label,
+        ownerId: req.user.role === 'admin' ? null : req.user.id,
+        status: acc.ok === true ? 'ok' : 'unknown',
+        expiresAt: acc.expires_at || null,
+        note: acc.note || null,
+      });
+    }
+    await syncFromUpstream();
+    res.json(out);
+  } catch (e) {
+    res.status(e.status || 502).json({ error: e.message });
+  }
+});
+
+/* 从隔离 Muse 窗口抓取已生成的视频并入库到作品库 */
+r.post('/browser-sessions/:sid/pull-videos', requireAuth, async (req, res) => {
+  try {
+    const out = await muse.pullBrowserSessionVideos(req.params.sid);
+    const videos = out?.videos || [];
+    const imported = [];
+    for (const v of videos) {
+      const job = createJob(
+        req.user.id,
+        'video',
+        String(v.prompt || 'Video từ cửa sổ Muse').slice(0, 1000),
+        { duration: 10, size: '16:9', source: 'muse-window' },
+        0
+      );
+      try {
+        const { fileName, bytes } = await muse.downloadMedia(v.url, job.id, 'video');
+        const updated = updateJob(job.id, {
+          status: 'completed',
+          progress: 100,
+          media_file: fileName,
+          result: JSON.stringify({ url: v.url, localUrl: `/media/${fileName}`, bytes, source: 'muse-window' }),
+          error: null,
+          finished_at: Date.now(),
+        });
+        imported.push(updated);
+      } catch (err) {
+        updateJob(job.id, { status: 'failed', error: err.message, finished_at: Date.now() });
+      }
+    }
+    res.json({ ok: true, count: imported.length, jobs: imported });
+  } catch (e) {
+    res.status(e.status || 502).json({ error: e.message });
+  }
+});
+
+/* 关闭指定隔离 Muse 窗口 */
+r.post('/browser-sessions/:sid/close', requireAuth, async (req, res) => {
+  try {
+    res.json(await muse.closeBrowserSession(req.params.sid));
+  } catch (e) {
+    res.status(e.status || 502).json({ error: e.message });
+  }
+});
+
+/* 为已有账号打开隔离 Muse 窗口（强制走该账号绑定的 Proxy） */
+r.post('/:id/open-browser', requireAuth, async (req, res) => {
+  const row = db.prepare('SELECT * FROM accounts WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Không tìm thấy tài khoản' });
+  if (row.owner_id && row.owner_id !== req.user.id && req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Không có quyền thao tác tài khoản này' });
+  }
+  try {
+    const requireProxy = req.body?.requireProxy !== false;
+    const out = await muse.openAccountBrowser(row.upstream_id, requireProxy);
+    res.json(out);
+  } catch (e) {
+    res.status(e.status || 502).json({ error: e.message });
+  }
+});
+
+function normalizeProxyInput(raw) {
+  if (raw == null) return null;
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    return s ? { server: s } : null;
+  }
+  if (typeof raw === 'object') {
+    const server = String(raw.server || '').trim();
+    if (!server) return null;
+    const username = String(raw.username || '').trim();
+    const out = { server, username };
+    if (typeof raw.password === 'string' && raw.password.length > 0) {
+      out.password = raw.password;
+    } else if (!username) {
+      out.password = '';
+    }
+    return out;
+  }
+  return null;
+}
+
 // 核心：前端粘贴 Cookie 头即可导入
 r.post('/', requireAuth, async (req, res) => {
-  const { cookie, label } = req.body || {};
+  const { cookie, label, proxy } = req.body || {};
   if (!cookie || String(cookie).trim().length < 10) {
     return res.status(400).json({ error: '请粘贴完整的 Cookie（至少包含 hatch_sess）' });
   }
   const text = String(cookie).trim();
   // 容错：用户可能粘贴了 "Cookie: xxx" 前缀或整段请求头
   const cleaned = text.replace(/^cookie\s*:\s*/i, '').replace(/\s*\n\s*/g, '; ');
+  const normalizedProxy = normalizeProxyInput(proxy);
 
   let result;
   try {
     result = await muse.addAccount({
       label: label || `muse-${new Date().toISOString().slice(5, 16)}`,
       cookie: cleaned,
+      proxy: normalizedProxy || undefined,
     });
   } catch (e) {
     return res.status(502).json({ error: `上游拒绝导入：${e.message}` });
@@ -261,6 +402,42 @@ r.post('/:id/keepalive', requireAuth, async (req, res) => {
     res.json({ result: await muse.keepaliveAccount(row.upstream_id) });
   } catch (e) {
     res.status(502).json({ error: e.message });
+  }
+});
+
+r.patch('/:id/proxy', requireAuth, async (req, res) => {
+  const row = db.prepare('SELECT * FROM accounts WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Không tìm thấy tài khoản' });
+  if (row.owner_id && row.owner_id !== req.user.id && req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Không có quyền thao tác tài khoản này' });
+  }
+  try {
+    const proxy = normalizeProxyInput(req.body?.proxy);
+    const updated = await muse.updateAccount(row.upstream_id, { proxy });
+    let resetOk = false;
+    try {
+      await muse.resetBrowser();
+      resetOk = true;
+    } catch { /* ignore if busy */ }
+    await syncFromUpstream();
+    res.json({ ok: true, reset: resetOk, account: updated });
+  } catch (e) {
+    res.status(e.status || 502).json({ error: e.message });
+  }
+});
+
+r.post('/:id/proxy/test', requireAuth, async (req, res) => {
+  const row = db.prepare('SELECT * FROM accounts WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Không tìm thấy tài khoản' });
+  if (row.owner_id && row.owner_id !== req.user.id && req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Không có quyền thao tác tài khoản này' });
+  }
+  try {
+    const proxy = req.body?.proxy !== undefined ? normalizeProxyInput(req.body.proxy) : undefined;
+    const result = await muse.testAccountProxy(row.upstream_id, proxy);
+    res.json(result);
+  } catch (e) {
+    res.status(e.status || 502).json({ error: e.message });
   }
 });
 

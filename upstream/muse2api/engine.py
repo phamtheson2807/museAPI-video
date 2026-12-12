@@ -308,6 +308,7 @@ class MuseEngine:
         self._download_dirs: set[str] = set()
         self.proxy_resolver = None
         self._last_http_renew: dict[str, float] = {}
+        self._proxy_geo_cache: dict[str, tuple[float, dict]] = {}
         self._log = None
         os.makedirs(cfg.profile_dir, exist_ok=True)
 
@@ -359,6 +360,8 @@ class MuseEngine:
                 "--disable-dev-shm-usage", "--disable-background-networking",
                 "--no-first-run", "--no-default-browser-check",
                 "--autoplay-policy=no-user-gesture-required",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                "--lang=en-US",
                 "--window-size=1440,2400",
                 f"--remote-debugging-port={self.cfg.cdp_port}",
                 "--remote-allow-origins=*",
@@ -516,6 +519,18 @@ class MuseEngine:
             page.send("Network.enable")
             page.send("Page.enable")
             page.send("Runtime.enable")
+            if proxy:
+                try:
+                    page.send("Emulation.setLocaleOverride", {"locale": "en-US"})
+                except Exception:
+                    pass
+                geo = self.probe_proxy_geo(proxy)
+                tz = geo.get("timezone")
+                if tz:
+                    try:
+                        page.send("Emulation.setTimezoneOverride", {"timezoneId": tz})
+                    except Exception:
+                        pass
             page.send("Browser.setDownloadBehavior", {
                 "behavior": "allow", "downloadPath": self._new_download_dir(),
                 "browserContextId": ctx_id,
@@ -530,6 +545,43 @@ class MuseEngine:
             self._close_page()
             error = MuseProxyError if proxy else MuseGenerationError
             raise error("无法创建该账号的独立浏览器会话；未回退共享标签页或直连") from None
+
+    def probe_proxy_geo(self, proxy: dict | None, force: bool = False) -> dict:
+        """Query proxy exit country/region/timezone via proxy without leaking host IP."""
+        if not proxy or not proxy.get("server"):
+            return {}
+        key = f"{proxy.get('server')}|{proxy.get('username', '')}"
+        now_ts = time.time()
+        if not force:
+            cached = self._proxy_geo_cache.get(key)
+            if cached and now_ts - cached[0] < 600:
+                return dict(cached[1])
+        import requests
+        try:
+            with request_proxy_context(proxy) as proxy_options, requests.Session() as session:
+                session.trust_env = False
+                r = session.get(
+                    "http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,timezone,query",
+                    timeout=(4, 6),
+                    allow_redirects=False,
+                    **proxy_options,
+                )
+            if r.status_code == 200:
+                data = r.json()
+                if data.get("status") == "success":
+                    geo = {
+                        "exit_ip": data.get("query") or None,
+                        "country": data.get("country") or None,
+                        "country_code": data.get("countryCode") or None,
+                        "region": data.get("regionName") or None,
+                        "city": data.get("city") or None,
+                        "timezone": data.get("timezone") or None,
+                    }
+                    self._proxy_geo_cache[key] = (now_ts, geo)
+                    return dict(geo)
+        except Exception:
+            pass
+        return {}
 
     @staticmethod
     def renew_session_http(cookies: dict, expires: dict | None = None,
@@ -682,6 +734,8 @@ class MuseEngine:
         """等待 muse.ai 页面完成 React hydration 且不再处于 Connecting... 状态。"""
         deadline = time.time() + timeout
         while time.time() < deadline:
+            if not self.browser or getattr(page, "_closed", False):
+                return False
             try:
                 st = page.js("""(function(){
                     if (document.readyState !== 'complete') return 'loading';
@@ -696,6 +750,9 @@ class MuseEngine:
                 })()""")
                 if st == "ready":
                     return True
+            except CDPError as exc:
+                if "closed" in str(exc).lower():
+                    return False
             except Exception:
                 pass
             time.sleep(0.1)
@@ -980,12 +1037,18 @@ class MuseEngine:
         "  var isVid = (tid || '').includes('video') || !!v;"
         "  var primary = isVid ? (v || img) : (img || v);"
         "  var src = primary ? (primary.currentSrc || primary.src || '') : '';"
+        "  var wrap = el.closest('[class*=\"group/widget-presentation\"]') || el.closest('[class*=\"hatch-agent-bubble-bg\"]') || el.parentElement;"
+        "  var openBtn = wrap ? [...wrap.querySelectorAll('button,[role=button]')].find(function(b){"
+        "    return /open animated video|open.*video|\\.(mp4|webm|mov)\\b/i.test(b.getAttribute('aria-label')||'');"
+        "  }) : null;"
         "  if(src && !seen.has(src)){"
         "    seen.add(src);"
         "    list.push({"
         "      tid: tid || el.getAttribute('data-testid') || (isVid ? 'video' : 'image'),"
         "      hasVideo: !!v,"
         "      hasImg: !!img,"
+        "      hasOpenVideo: !!openBtn,"
+        "      openAria: openBtn ? (openBtn.getAttribute('aria-label')||'') : '',"
         "      src: src,"
         "      vSrc: v ? (v.currentSrc || v.src || '') : '',"
         "      iSrc: img ? (img.currentSrc || img.src || '') : '',"
@@ -997,7 +1060,12 @@ class MuseEngine:
         "document.querySelectorAll('[data-testid^=\"hatch-chat-attachment-presentation-\"]').forEach(function(a){ addEl(a, a.getAttribute('data-testid')); });"
         "document.querySelectorAll('div[class*=\"hatch-agent-bubble-bg\"] img, div[class*=\"hatch-agent-bubble-bg\"] video').forEach(function(m){"
         "  var s = m.currentSrc || m.src || '';"
-        "  if(s && !s.includes('avatar') && !s.includes('emoji')) addEl(m.parentElement || m, 'agent-media');"
+        "  if(s && !/avatar|emoji|mascot|\\/_next\\/static\\/|\\/assets\\//i.test(s)) addEl(m.parentElement || m, 'agent-media');"
+        "});"
+        "document.querySelectorAll('[role=\"dialog\"] video').forEach(function(v){"
+        "  if(v.closest('form, [class*=chat-user-bubble], [class*=\"group/msg\"]')) return;"
+        "  var s = v.currentSrc || v.src || '';"
+        "  if(s && !/avatar|emoji|mascot|\\/_next\\/static\\/|\\/assets\\//i.test(s)) addEl(v, 'viewer-video');"
         "});"
         "return JSON.stringify(list);"
         "})()"
@@ -1171,6 +1239,8 @@ class MuseEngine:
         last_activity = t_start
         progress_sent = 0
         resent = False
+        open_video_key, open_video_stable = "", 0
+        opened_video_keys = set()
         while time.time() < deadline:
             if stop_event is not None and stop_event.is_set():
                 raise MuseGenerationError("客户端已断开连接，终止生成任务")
@@ -1185,15 +1255,20 @@ class MuseEngine:
                 src = a.get("src") or ""
                 v_src = a.get("vSrc") or ""
                 if expect == "video":
-                    # tid 含 "video" 不足以命中：muse 会先把 data-testid 标成
-                    # ...-presentation-video，此时 <video> 可能尚未挂上，_ATT_JS 的
-                    # primary = v || img 会退回封面 img，src/w/h 全是静帧。
-                    # 只认真正的视频源（vSrc / hasVideo / 视频扩展名）。
-                    is_match = (
-                        has_video
-                        or bool(v_src)
-                        or src.endswith((".mp4", ".webm", ".mov"))
-                    )
+                    if tid == "viewer-video" and not opened_video_keys:
+                        is_match = False
+                    elif re.search(r"/_next/static/|/assets/|mascot|avatar|emoji", v_src or src, re.I):
+                        is_match = False
+                    else:
+                        # tid 含 "video" 不足以命中：muse 会先把 data-testid 标成
+                        # ...-presentation-video，此时 <video> 可能尚未挂上，_ATT_JS 的
+                        # primary = v || img 会退回封面 img，src/w/h 全是静帧。
+                        # 只认真正的视频源（vSrc / hasVideo / 视频扩展名）。
+                        is_match = (
+                            has_video
+                            or bool(v_src)
+                            or src.endswith((".mp4", ".webm", ".mov"))
+                        )
                 else:
                     is_match = ("image" in tid) or (not has_video and not src.endswith((".mp4", ".webm", ".mov")))
                 if is_match:
@@ -1221,6 +1296,52 @@ class MuseEngine:
                         stable_src, stable_n = check_src, 0
                     if stable_n >= 1:
                         return att
+            elif expect == "video":
+                # Muse may render finished videos as a poster <img> plus an "Open animated video ..." button.
+                open_cands = [
+                    a for a in atts
+                    if a.get("hasOpenVideo") and a.get("openAria")
+                    and (a.get("src") or "") not in baseline_sources
+                ]
+                cand = open_cands[-1] if open_cands else None
+                if cand:
+                    key = cand.get("openAria") or cand.get("src") or ""
+                    if key and key not in opened_video_keys:
+                        if key == open_video_key:
+                            open_video_stable += 1
+                        else:
+                            open_video_key, open_video_stable = key, 0
+                        if open_video_stable >= 2:
+                            opened_video_keys.add(key)
+                            log.info("检测到视频卡片按钮 (%s)，尝试打开视频播放器提取成品", key[:80])
+                            try:
+                                self.page.js("""(function(aria){
+                                    var b = [...document.querySelectorAll('button,[role=button]')]
+                                        .find(function(x){ return (x.getAttribute('aria-label')||'') === aria; });
+                                    if (b) b.click();
+                                })(%s)""" % json.dumps(key))
+                            except Exception:
+                                pass
+                            for _ in range(12):
+                                time.sleep(0.5)
+                                next_atts = self.attachments()
+                                vid_att = next((
+                                    x for x in reversed(next_atts)
+                                    if (x.get("hasVideo") or x.get("vSrc") or (x.get("src") or "").endswith((".mp4", ".webm", ".mov")))
+                                    and ((x.get("vSrc") or x.get("src") or "") not in baseline_sources)
+                                ), None)
+                                if vid_att:
+                                    return vid_att
+                            has_dl = False
+                            try:
+                                has_dl = bool(self.page.js("""(function(){
+                                    return !![...document.querySelectorAll('[role="dialog"] button, [role="dialog"] a, button[aria-label*="download" i], a[download]')]
+                                        .find(function(x){ return x.offsetParent !== null && /download|save|下载|保存/i.test((x.getAttribute('aria-label')||'') + ' ' + (x.innerText||'')); });
+                                })()"""))
+                            except Exception:
+                                has_dl = False
+                            if has_dl:
+                                return {**cand, "openClicked": True}
             elapsed = time.time() - t_start
             cur_cnt = base_agent_cnt
             cur_txt = ""
@@ -1573,12 +1694,22 @@ class MuseEngine:
             var media=[...document.querySelectorAll('img,video')]
                 .find(m=>(m.currentSrc||m.src||'')===src);
             var node=media && media.closest('[data-testid^="hatch-chat-attachment-presentation-"]');
-            if(!node) return 'none';
-            node=node.closest('[class*="group/widget-presentation"]')||node;
-            var b=[...node.querySelectorAll('button,[role=button]')]
-                .find(x=>/下载|保存|download/i.test(x.getAttribute('aria-label')||''));
-            if(!b) return 'none';
-            b.click();return 'ok';
+            if(node){
+                node=node.closest('[class*="group/widget-presentation"]')||node;
+                var b=[...node.querySelectorAll('button,[role=button],a')]
+                    .find(x=>/下载|保存|download/i.test((x.getAttribute('aria-label')||'')+' '+(x.innerText||'')) || x.hasAttribute('download'));
+                if(b){ b.click(); return 'ok'; }
+            }
+            var dlg=document.querySelector('[role="dialog"]');
+            if(dlg){
+                var db=[...dlg.querySelectorAll('button,[role=button],a')]
+                    .find(x=>x.offsetParent!==null && (/下载|保存|download/i.test((x.getAttribute('aria-label')||'')+' '+(x.innerText||'')) || x.hasAttribute('download')));
+                if(db){ db.click(); return 'ok-dialog'; }
+            }
+            var panelBtn=[...document.querySelectorAll('button[aria-label*="download" i],a[download],button[aria-label*="下载"],button[aria-label*="保存"]')]
+                .find(x=>x.offsetParent!==null && !x.closest('form, [class*=chat-user-bubble], [class*="group/msg"]'));
+            if(panelBtn){ panelBtn.click(); return 'ok-panel'; }
+            return 'none';
         })(%s)""" % json.dumps(src))
         if clicked == "none":
             return None
@@ -1868,10 +1999,11 @@ class MuseEngine:
 
             data = mime = url = None
             selected_src = (att.get("vSrc") if expect == "video" else None) or att.get("src") or ""
-            try:
-                data, mime, url = self.extract_bytes(selected_src, expect=expect)
-            except Exception:  # noqa: BLE001
-                self._debug_dump("extract-fail")
+            if not (expect == "video" and att.get("openClicked") and not att.get("hasVideo") and not att.get("vSrc")):
+                try:
+                    data, mime, url = self.extract_bytes(selected_src, expect=expect)
+                except Exception:  # noqa: BLE001
+                    self._debug_dump("extract-fail")
 
             if data and hashlib.sha256(data).hexdigest() in upload_hashes:
                 log.warning("命中的附件是本次上传的参考素材，忽略并继续等待: %s", selected_src[:80])
@@ -1881,17 +2013,19 @@ class MuseEngine:
 
             if data:
                 ext = self._pick_ext(mime, url, expect)
-                name = f"{uuid.uuid4().hex}{ext}"
-                dst = os.path.join(self.cfg.media_dir, name)
-                with open(dst, "wb") as f:
-                    f.write(data)
                 kind = "video" if ext in (".mp4", ".webm", ".mov") else "image"
                 if expect == "video" and kind != "video":
-                    raise MuseGenerationError(f"期望生成视频，但提取成品类型为图片 ({ext})，拒绝以图片冒充视频交付")
-                return {"path": dst, "filename": name, "size": len(data), "ext": ext, "mime": mime,
-                        "kind": kind,
-                        "via": "blob", "attachment": att.get("tid"),
-                        "w": att.get("w"), "h": att.get("h")}
+                    log.warning("提取到非视频类型 (%s)，尝试通过下载按钮兜底取回视频", ext)
+                    data = None
+                else:
+                    name = f"{uuid.uuid4().hex}{ext}"
+                    dst = os.path.join(self.cfg.media_dir, name)
+                    with open(dst, "wb") as f:
+                        f.write(data)
+                    return {"path": dst, "filename": name, "size": len(data), "ext": ext, "mime": mime,
+                            "kind": kind,
+                            "via": "blob", "attachment": att.get("tid"),
+                            "w": att.get("w"), "h": att.get("h")}
 
             path = self._download_fallback(selected_src)
             if not path:
