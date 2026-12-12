@@ -46,6 +46,37 @@ r.get('/invite', requireAuth, (req, res) => {
   });
 });
 
+/* ---------------- 本机免密登录：仅限真正的本机访问 ---------------- */
+const LOOPBACK_IP = /^(127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/;
+const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
+function isTrulyLocal(req) {
+  // 1) TCP 对端必须是回环地址
+  if (!LOOPBACK_IP.test(req.socket?.remoteAddress || '')) return false;
+  // 2) 带转发头说明经过反向代理（nginx / 隧道），真实客户端未知
+  const h = req.headers;
+  if (h['x-forwarded-for'] || h['x-real-ip'] || h['forwarded'] || h['cf-connecting-ip']) return false;
+  // 3) Host 必须是本机名，防 DNS rebinding（evil.com 解析到 127.0.0.1）
+  if (!LOCAL_HOST.test(String(h.host || ''))) return false;
+  // 4) 浏览器跨站请求会带 Origin，必须也是本机
+  if (h.origin && !LOCAL_ORIGIN.test(String(h.origin))) return false;
+  return true;
+}
+
+r.post('/auto', (req, res) => {
+  if ((process.env.AUTO_LOGIN ?? '1') === '0') {
+    return res.status(403).json({ error: 'Đăng nhập tự động đã bị tắt' });
+  }
+  if (!isTrulyLocal(req)) {
+    return res.status(403).json({ error: 'Đăng nhập tự động chỉ dùng được trên máy cục bộ' });
+  }
+  const adminEmail = (process.env.ADMIN_EMAIL || 'admin@muse.local').toLowerCase().trim();
+  const user = findUserByEmail(adminEmail) || db.prepare("SELECT * FROM users WHERE status = 'active' ORDER BY created_at ASC LIMIT 1").get();
+  if (!user) return res.status(404).json({ error: 'Không tìm thấy tài khoản cục bộ' });
+  res.json({ token: signToken(user), user: publicUser(user) });
+});
+
 r.post('/login', (req, res) => {
   const { email, password } = req.body || {};
   const user = findUserByEmail(email);
